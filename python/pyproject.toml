@@ -16,7 +16,7 @@ dependencies = [
 # Development only: `uv sync` installs it for the tests and CI; the image's `--no-dev` does not.
 [dependency-groups]
 dev = [
-  "pyrefly==1.5.0", # type-checks the worker against FanFicFare (crates/adapters/fanficfare/worker)
+  "pyrefly==1.5.1", # type-checks the worker against FanFicFare (crates/adapters/fanficfare/worker)
   "playwright==1.65.2", # drives the web UI in a real browser (`just test-ui-browser`)
 ]
 
