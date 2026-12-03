@@ -262,6 +262,19 @@ def origin(url: str) -> str:
     return "%s://%s" % (parts.scheme, parts.netloc)
 
 
+def freeze_geoip(geolocation: object) -> None:
+    """Keep Camoufox on the GeoIP database baked into the image.
+
+    Camoufox re-downloads it at launch once the data was built over 8 days ago (checked at
+    most daily, by the file's mtime). The image fetches it at build time and its cache is
+    read-only, so that refresh fails ("Read-only file system") and every launch with it:
+    upstream can serve a build that is already 8 days old, which broke the service a day after
+    the image was built. Fresh data comes with the next image (released at least weekly). A
+    database that is missing altogether is still downloaded, and fails loudly.
+    """
+    setattr(geolocation, "needs_update", lambda config=None: False)
+
+
 class CamoufoxDriver:
     """The browser: launched on first use, kept for the life of the service (a fresh launch
     is a fresh fingerprint), relaunched if it dies. Only ever used from one thread."""
@@ -274,7 +287,10 @@ class CamoufoxDriver:
         self._page = None
 
     def _launch(self) -> None:
+        from camoufox import geolocation
         from camoufox.sync_api import Camoufox
+
+        freeze_geoip(geolocation)
 
         options: dict[str, object] = {
             "persistent_context": True,
