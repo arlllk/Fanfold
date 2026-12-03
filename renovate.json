@@ -122,11 +122,33 @@
       "groupName": "GitHub Actions"
     },
     {
-      "description": "uv is pinned twice, the image's (Dockerfile, uv stage) and CI's (setup-uv in ci.yml): one PR moves both, so CI's venv is built by the uv the image is.",
+      "description": "uv is pinned twice, the image's (Dockerfile, uv stage) and CI's (setup-uv in ci.yml and lock-maintenance.yml): one PR moves both, so CI's venv is built by the uv the image is. setup-uv rides in the same PR because, with require-checksums, it refuses any uv newer than the checksums it bundles (v10.4.0 knows nothing past 0.13.9): a uv bump stays red until a setup-uv that knows it is out and past the cool-down, and Renovate then adds it to this branch.",
       "matchDepNames": [
-        "ghcr.io/astral-sh/uv"
+        "ghcr.io/astral-sh/uv",
+        "astral-sh/setup-uv"
       ],
       "groupName": "uv"
+    },
+    {
+      "description": "The github-actions manager also reads setup-uv's `version:` input as a dependency of its own (depType uses-with), which opened a second uv PR beside the uv group. That line is already updated by the workflow regex manager above, as part of the uv group.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "uses-with"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "fanfold-browser stays on Python 3.13 (Camoufox's fingerprint generator fails on 3.15; see browser/pyproject.toml). Without this Renovate offers only the newest minor for its image and requires-python, which cannot build, and as the image's group takes one update per dependency, that minor also replaces the 3.13 digest updates. Allowing only 3.13 lets those through. Lift it by hand once Camoufox runs on a newer Python (browser/Dockerfile, browser/pyproject.toml and the justfile move together).",
+      "matchFileNames": [
+        "browser/Dockerfile",
+        "browser/pyproject.toml"
+      ],
+      "matchDepNames": [
+        "python"
+      ],
+      "allowedVersions": "/^3\\.13(\\.|-|$)/"
     },
     {
       "description": "Syft and Grype, the SBOM and the scan: one PR for both, as they read the image the same way.",
