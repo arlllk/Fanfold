@@ -32,6 +32,16 @@ class FakeClock:
         self.now += seconds
 
 
+class FreezeGeoipTest(unittest.TestCase):
+    def test_the_baked_database_is_never_refreshed(self) -> None:
+        import types
+
+        geolocation = types.SimpleNamespace(needs_update=lambda config=None: True)
+        fb.freeze_geoip(geolocation)
+        self.assertFalse(geolocation.needs_update())
+        self.assertFalse(geolocation.needs_update({"name": "GeoIP AIO by daijro"}))
+
+
 class ParseFetchTest(unittest.TestCase):
     def test_a_get_and_a_post(self) -> None:
         get = fb.parse_fetch({"url": "https://archiveofourown.org/works/1"}, AO3)
