@@ -122,11 +122,40 @@
       "groupName": "GitHub Actions"
     },
     {
-      "description": "uv is pinned twice, the image's (Dockerfile, uv stage) and CI's (setup-uv in ci.yml): one PR moves both, so CI's venv is built by the uv the image is.",
+      "description": "uv is pinned twice, the image's (Dockerfile, uv stage) and CI's (setup-uv in ci.yml and lock-maintenance.yml): one PR moves both, so CI's venv is built by the uv the image is. setup-uv rides in the same PR because, with require-checksums, it refuses any uv newer than the checksums it bundles (v10.4.0 knows nothing past 0.13.9): a uv bump stays red until a setup-uv that knows it is out and past the cool-down, and Renovate then adds it to this branch.",
       "matchDepNames": [
-        "ghcr.io/astral-sh/uv"
+        "ghcr.io/astral-sh/uv",
+        "astral-sh/setup-uv"
       ],
       "groupName": "uv"
+    },
+    {
+      "description": "The github-actions manager also reads setup-uv's `version:` input as a dependency of its own (depType uses-with), which opened a second uv PR beside the uv group. That line is already updated by the workflow regex manager above, as part of the uv group.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "uses-with"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "fanfold-browser's Python (browser/Dockerfile's image and browser/pyproject.toml's requires-python, which move together) is on 3.13: Camoufox's fingerprint generator fails on 3.15 (see browser/pyproject.toml). It gets one PR per step instead of one jump to the newest minor: the 3.13 digest refreshes on their own (out of the container base images group, where the minor would take their place), then one PR per minor (3.14, 3.15, ...), each moving both files. A minor PR stays red until Camoufox runs on it; it is rebased whenever main moves, so the Camoufox update that fixes it turns it green.",
+      "matchFileNames": [
+        "browser/Dockerfile",
+        "browser/pyproject.toml"
+      ],
+      "matchDepNames": [
+        "python"
+      ],
+      "groupName": "browser Python",
+      "separateMinorPatch": true,
+      "separateMultipleMinor": true,
+      "rebaseWhen": "behind-base-branch",
+      "group": {
+        "branchTopic": "{{{groupSlug}}}-{{{newMajor}}}.{{{newMinor}}}{{#if isDigest}}-digest{{/if}}",
+        "commitMessageTopic": "{{{groupName}}} {{{newMajor}}}.{{{newMinor}}}{{#if isDigest}} digest{{/if}}"
+      }
     },
     {
       "description": "Syft and Grype, the SBOM and the scan: one PR for both, as they read the image the same way.",
