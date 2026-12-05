@@ -114,10 +114,10 @@ jobs:
       # started) and the pinned FanFicFare against its offline test site. No network needed.
       # The uv the image is built with (the Dockerfile's uv stage; Renovate moves both together),
       # downloaded only if its checksum is known to the action.
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           # renovate: datasource=docker depName=ghcr.io/astral-sh/uv
-          version: "0.13.9"
+          version: "0.13.13"
           require-checksums: true
           enable-cache: false
 
