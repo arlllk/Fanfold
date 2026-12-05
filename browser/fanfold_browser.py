@@ -42,6 +42,8 @@ import os
 import queue
 import random
 import re
+import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -69,6 +71,9 @@ class Settings:
     # The OS the browser presents as. Linux by default: it matches the TCP/IP stack underneath,
     # which a browser cannot change, and the image keeps only Linux's fonts.
     browser_os: str = "linux"
+    # Timezone, locale and WebRTC address follow the address the browser leaves from. Off only
+    # for --self-test: it is the one launch option that looks something up on the network.
+    geoip: bool = True
     # Directories to create before launching (the image points one of Camoufox's into /tmp).
     runtime_dirs: tuple[str, ...] = ()
 
@@ -297,8 +302,7 @@ class CamoufoxDriver:
             "user_data_dir": self.settings.profile_dir,
             "headless": self.settings.headless,
             "os": self.settings.browser_os,
-            # Timezone, locale and WebRTC address follow the address the browser leaves from.
-            "geoip": True,
+            "geoip": self.settings.geoip,
             "humanize": True,
         }
         if self.settings.proxy:
@@ -531,9 +535,30 @@ def make_handler(service: Service) -> type[http.server.BaseHTTPRequestHandler]:
     return Handler
 
 
+def self_test(settings: Settings) -> None:
+    """`--self-test`: launch the browser exactly as the service does (fingerprint generation,
+    fonts, persistent profile, on this Python), open about:blank, and close it. Never touches
+    the network: geoip is off and the profile is a throwaway one under /tmp. CI runs it in the
+    built image (browser-image.yml, with no network), so a Python or Camoufox update that breaks
+    the launch fails there instead of at the first fetch in production."""
+    with tempfile.TemporaryDirectory(prefix="self-test-") as profile:
+        settings = dataclasses.replace(settings, profile_dir=profile, proxy=None, geoip=False)
+        driver = CamoufoxDriver(settings, Pacer(0))
+        try:
+            page = driver.page()
+            page.goto("about:blank")
+            user_agent = page.evaluate("navigator.userAgent")
+        finally:
+            driver.close()
+    log.info("self-test passed: %s", user_agent)
+
+
 def main() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings.from_env(dict(os.environ))
+    if sys.argv[1:] == ["--self-test"]:
+        self_test(settings)
+        return
     pacer = Pacer(settings.min_interval_s)
     service = Service(settings, CamoufoxDriver(settings, pacer), Cooldown(settings.cooldown_base_s, settings.cooldown_cap_s))
     threading.Thread(target=service.loop, name="browser", daemon=True).start()
