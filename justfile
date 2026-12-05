@@ -45,6 +45,11 @@ test-browser:
 browser-image:
     docker build -f browser/Dockerfile -t fanfold-browser .
 
+# Launch Camoufox in that image as the service does, with no network (what CI's launch test runs).
+browser-self-test: browser-image
+    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+      --tmpfs /tmp:rw,nosuid,nodev,uid=10001,gid=10001 fanfold-browser --self-test
+
 test-worker:
     {{ffd_python}} -I -B -m unittest discover -s crates/adapters/fanficfare/worker
     {{ffd_python}} -I -B -m unittest discover -s scripts

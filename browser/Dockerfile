@@ -18,7 +18,8 @@
 
 FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d AS uv
 
-# Python 3.13 (see browser/pyproject.toml for why not 3.15).
+# Python 3.14, not 3.15 (see browser/pyproject.toml). CI's launch test (browser-image.yml)
+# decides whether a new Python works: it runs `--self-test` in this image.
 FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
 # What Firefox links and nothing more (no recommends).

@@ -112,6 +112,17 @@ jobs:
           [ "$status" = 403 ] || { echo "::error::expected 403 for a foreign host, got $status"; exit 1; }
           docker rm -f browser >/dev/null
 
+      # The browser itself, launched exactly as the service launches it (fingerprint generation,
+      # fonts, persistent profile) on the image's own Python, with no network at all. /health
+      # above never starts it, and the unit tests use a fake one, so this is the step that
+      # decides whether a Python or Camoufox update works: Python 3.15, for one, breaks
+      # Camoufox's fingerprint generator ("Incomplete Base85 group").
+      - name: Launch test
+        run: |
+          timeout 180 docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,uid=10001,gid=10001 \
+            fanfold-browser:ci --self-test
+
       - name: Log in to ghcr.io
         if: steps.version.outputs.publish == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
