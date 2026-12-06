@@ -386,10 +386,31 @@ async fn pages_contain_nothing_the_csp_would_block() {
             5,
             "{path}: htmx, two extensions, ours, Alpine"
         );
-        for script in scripts {
+        for script in &scripts {
             assert!(
-                script.starts_with(r#" src="/static/"#) && script.contains("defer></script>"),
+                script.starts_with(r#" src="/static/"#),
                 "{path}: only external scripts from here: {script:.60}"
+            );
+        }
+        // htmx starts on DOMContentLoaded only when it runs before the page is parsed: then
+        // its extensions and our listeners (deferred) are all in place before it starts. As
+        // a deferred script it starts at once, maybe before them (a flaky live dot, or no
+        // live updates at all).
+        let (htmx, deferred) = scripts.split_last().expect("five scripts");
+        assert!(
+            htmx.starts_with(r#" src="/static/vendor/htmx.min."#) && htmx.contains("\"></script>"),
+            "{path}: htmx last, neither deferred nor async: {htmx:.80}"
+        );
+        assert!(
+            body.split("<body")
+                .nth(1)
+                .is_some_and(|b| b.contains("vendor/htmx.min.")),
+            "{path}: htmx at the end of body, not in head"
+        );
+        for script in deferred {
+            assert!(
+                script.contains("defer></script>"),
+                "{path}: deferred: {script:.60}"
             );
         }
         assert!(

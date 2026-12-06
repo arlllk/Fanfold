@@ -324,9 +324,9 @@ pub fn full_page(screen: &Screen<'_>, notice: Option<Notice>) -> Markup {
                 link rel="icon" type="image/svg+xml" href=(assets::url("icon.svg"));
                 link rel="preload" href=(assets::url("vendor/literata-latin.woff2")) as="font" type="font/woff2" crossorigin;
                 link rel="stylesheet" href=(assets::url("app.css"));
-                // In this order: htmx, its extensions, our components (registered before
-                // Alpine starts), Alpine.
-                script src=(assets::url("vendor/htmx.min.js")) defer {}
+                // Deferred, so in this order once the page is parsed: htmx's extensions, our
+                // listeners and components (registered before Alpine starts), Alpine. htmx
+                // itself is not among them: see the end of `body`.
                 script src=(assets::url("vendor/hx-sse.min.js")) defer {}
                 script src=(assets::url("vendor/hx-alpine-compat.min.js")) defer {}
                 script src=(assets::url("app.js")) defer {}
@@ -349,6 +349,13 @@ pub fn full_page(screen: &Screen<'_>, notice: Option<Notice>) -> Markup {
                     (screen.above)
                     (live_region(screen))
                 }
+                // htmx goes through the page once, when it starts, and an extension or a
+                // listener that arrives later misses it: the event stream never opens, or
+                // opens unheard and the dot stays off. Run while the page is still being
+                // parsed, htmx waits for DOMContentLoaded, which the browser fires only once
+                // every deferred script above has run, however the downloads finish. As one
+                // of them it would start at once, and the others might still be loading.
+                script src=(assets::url("vendor/htmx.min.js")) {}
             }
         }
     }

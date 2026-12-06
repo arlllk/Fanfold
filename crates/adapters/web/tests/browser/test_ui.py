@@ -24,6 +24,7 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Browser, ConsoleMessage, Page, Route, expect, sync_playwright
 
@@ -105,6 +106,54 @@ class BrowserTests(unittest.TestCase):
             with self.subTest(path=path):
                 page = self.open(path)
                 expect(page.locator("html")).to_have_attribute("data-live", "on")
+
+    def test_live_updates_connect_whichever_script_arrives_last(self) -> None:
+        # htmx goes through the page once, when it starts. Whatever is not there yet misses
+        # it: hx-sse (the stream never opens), app.js (it opens unheard, the dot stays off).
+        # So hold each script in turn until the others have all arrived, and a while longer:
+        # nothing may connect before it runs, and the page must still go live once it does.
+        # Nothing here waits on luck: with the scripts in a safe order no request can happen
+        # while one is held; with htmx free to start early, it does within milliseconds.
+        scripts = [
+            "vendor/htmx.min.",
+            "vendor/hx-sse.min.",
+            "vendor/hx-alpine-compat.min.",
+            "app.",
+            "vendor/alpine-csp.min.",
+        ]
+        for last in scripts:
+            with self.subTest(last=last):
+                page = self.browser.new_page()
+                try:
+                    self.assert_goes_live_with_last(page, last, len(scripts))
+                finally:
+                    page.close()
+
+    def assert_goes_live_with_last(self, page: Page, last: str, count: int) -> None:
+        page.set_default_timeout(TIMEOUT_MS)
+        page.on("pageerror", lambda error: self.problems.append(str(error)))
+        held: list[Route] = []
+        arrived: set[str] = set()
+        connects: list[str] = []
+        page.on("request", lambda r: connects.append(r.url) if r.url.endswith("/events") else None)
+        page.on("requestfinished", lambda r: arrived.add(r.url) if r.url.endswith(".js") else None)
+
+        def hold(route: Route) -> None:
+            if f"/static/{last}" in route.request.url:
+                held.append(route)
+            else:
+                route.fallback()
+
+        page.route(lambda url: url.endswith(".js"), hold)
+        page.goto(self.base + "/", wait_until="commit")
+        deadline = time.monotonic() + TIMEOUT_MS / 1000
+        while not held or len(arrived) < count - 1:
+            self.assertLess(time.monotonic(), deadline, f"the other scripts never arrived: {arrived}")
+            page.wait_for_timeout(10)
+        page.wait_for_timeout(300)
+        self.assertEqual(connects, [], f"connected before {last}* ran")
+        held[0].continue_()
+        expect(page.locator("html")).to_have_attribute("data-live", "on")
 
     def test_searching_suggests_and_a_picked_suggestion_filters_exactly(self) -> None:
         page = self.open("/library")
@@ -232,9 +281,21 @@ class BrowserTests(unittest.TestCase):
         box = page.locator("#q")
         box.click()
         box.press_sequentially("rating:e is:", delay=30)
+        # Once the search for exactly that is done, nothing is in flight on #live, so the
+        # refresh is not dropped (`this:drop`, covered above): it runs and swaps, and this
+        # waits for that swap itself, not for a guess at how long it takes.
+        page.wait_for_url(lambda url: parse_qs(urlsplit(url).query).get("q") == ["rating:e is:"])
         # A live refresh of the results must never touch what is being typed.
-        page.evaluate("document.body.dispatchEvent(new Event('refresh'))")
-        page.wait_for_timeout(600)
+        page.evaluate(
+            """(timeout) => new Promise((done, fail) => {
+                document.addEventListener('htmx:after:swap', (event) => {
+                    if (event.detail?.ctx?.sourceElement?.id === 'live') done();
+                });
+                setTimeout(() => fail(new Error('the refresh never swapped')), timeout);
+                document.body.dispatchEvent(new Event('refresh'));
+            })""",
+            TIMEOUT_MS,
+        )
         expect(box).to_have_value("rating:e is:")
         expect(box).to_be_focused()
 
