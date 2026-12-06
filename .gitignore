@@ -6,3 +6,4 @@
 *.profraw
 .env
 /.venv
+.idea
