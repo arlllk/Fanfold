@@ -140,7 +140,7 @@
       "enabled": false
     },
     {
-      "description": "fanfold-browser's Python (browser/Dockerfile's image and browser/pyproject.toml's requires-python, which move together) is on 3.13: Camoufox's fingerprint generator fails on 3.15 (see browser/pyproject.toml). It gets one PR per step instead of one jump to the newest minor: the 3.13 digest refreshes on their own (out of the container base images group, where the minor would take their place), then one PR per minor (3.14, 3.15, ...), each moving both files. A minor PR stays red until Camoufox runs on it; it is rebased whenever main moves, so the Camoufox update that fixes it turns it green.",
+      "description": "fanfold-browser's Python (browser/Dockerfile's image and browser/pyproject.toml's requires-python, which move together) is on 3.14: Camoufox's fingerprint generator fails on 3.15 (see browser/pyproject.toml). It gets one PR per step instead of one jump to the newest minor: the current minor's digest refreshes on their own (out of the container base images group, where the minor would take their place), then one PR per minor (3.15, 3.16, ...), each moving both files. A minor PR stays red until Camoufox runs on it; it is rebased whenever main moves, so the Camoufox update that fixes it turns it green.",
       "matchFileNames": [
         "browser/Dockerfile",
         "browser/pyproject.toml"
@@ -153,9 +153,22 @@
       "separateMultipleMinor": true,
       "rebaseWhen": "behind-base-branch",
       "group": {
-        "branchTopic": "{{{groupSlug}}}-{{{newMajor}}}.{{{newMinor}}}{{#if isDigest}}-digest{{/if}}",
-        "commitMessageTopic": "{{{groupName}}} {{{newMajor}}}.{{{newMinor}}}{{#if isDigest}} digest{{/if}}"
+        "branchTopic": "{{{groupSlug}}}-{{{newMajor}}}.{{{newMinor}}}{{#if (equals updateType 'digest')}}-digest{{/if}}",
+        "commitMessageTopic": "{{{groupName}}} {{{newMajor}}}.{{{newMinor}}}{{#if (equals updateType 'digest')}} digest{{/if}}"
       }
+    },
+    {
+      "description": "setup-uv's `version:` input (ci.yml, lock-maintenance.yml) takes a version, not a digest: docker:pinDigests would otherwise add a pinDigest update for ghcr.io/astral-sh/uv there, which collides with the version update on the uv branch. The Dockerfiles keep their digests.",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchFileNames": [
+        ".github/workflows/**"
+      ],
+      "matchDepNames": [
+        "ghcr.io/astral-sh/uv"
+      ],
+      "pinDigests": false
     },
     {
       "description": "Syft and Grype, the SBOM and the scan: one PR for both, as they read the image the same way.",
