@@ -7,3 +7,5 @@
 .env
 /.venv
 .idea
+/.claude/worktrees/
+/.claude/settings.local.json
