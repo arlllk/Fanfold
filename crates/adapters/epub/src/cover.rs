@@ -13,7 +13,7 @@
     clippy::suboptimal_flops
 )]
 
-use std::{fmt::Write as _, sync::Arc};
+use std::fmt::Write as _;
 
 use fanfold_app::ports::BookExtras;
 use fanfold_domain::metadata::TagKind;
@@ -66,9 +66,59 @@ fn stable_hash(text: &str) -> u64 {
 
 /// Fonts and the means to measure text with them.
 pub struct Renderer {
-    fontdb: Arc<usvg::fontdb::Database>,
+    fonts: Fonts,
     serif: Face,
     sans: Face,
+}
+
+/// The two built-in fonts, handed to usvg when it lays out the cover's text.
+struct Fonts;
+
+impl Fonts {
+    const SERIF: usvg::FontKey = usvg::FontKey(0);
+    const SANS: usvg::FontKey = usvg::FontKey(1);
+}
+
+impl usvg::FontResolver for Fonts {
+    /// The first family that names one of ours; anything else gets the sans.
+    fn select_font(&self, font: &usvg::Font) -> Option<usvg::FontKey> {
+        let key = font
+            .families()
+            .iter()
+            .find_map(|family| match family {
+                usvg::FontFamily::Serif => Some(Self::SERIF),
+                usvg::FontFamily::SansSerif => Some(Self::SANS),
+                usvg::FontFamily::Named(name) if name == SERIF_FAMILY => Some(Self::SERIF),
+                usvg::FontFamily::Named(name) if name == SANS_FAMILY => Some(Self::SANS),
+                _ => None,
+            })
+            .unwrap_or(Self::SANS);
+        Some(key)
+    }
+
+    /// The other font, when it has not been tried yet and has a glyph for `c`.
+    fn select_fallback(
+        &self,
+        c: char,
+        _: &usvg::Font,
+        used: &[usvg::FontKey],
+    ) -> Option<usvg::FontKey> {
+        [(Self::SERIF, SERIF), (Self::SANS, SANS)]
+            .into_iter()
+            .find(|(key, data)| {
+                !used.contains(key)
+                    && FontRef::new(data).is_ok_and(|font| font.charmap().map(c).is_some())
+            })
+            .map(|(key, _)| key)
+    }
+
+    fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+        match key {
+            Self::SERIF => Some(usvg::FontData::new(SERIF, 0)),
+            Self::SANS => Some(usvg::FontData::new(SANS, 0)),
+            _ => None,
+        }
+    }
 }
 
 /// What measuring text needs from one font: its em, its character map and its advances,
@@ -117,13 +167,8 @@ enum Font {
 
 impl Renderer {
     pub fn new() -> Result<Self, String> {
-        let mut db = usvg::fontdb::Database::new();
-        db.load_font_data(SERIF.to_vec());
-        db.load_font_data(SANS.to_vec());
-        db.set_serif_family(SERIF_FAMILY);
-        db.set_sans_serif_family(SANS_FAMILY);
         Ok(Self {
-            fontdb: Arc::new(db),
+            fonts: Fonts,
             serif: Face::parse(SERIF).map_err(|e| format!("serif font: {e}"))?,
             sans: Face::parse(SANS).map_err(|e| format!("sans font: {e}"))?,
         })
@@ -197,11 +242,18 @@ impl Renderer {
     pub fn render(&self, extras: &BookExtras) -> Result<Vec<u8>, String> {
         let svg = self.svg(extras);
         let options = usvg::Options {
-            fontdb: Arc::clone(&self.fontdb),
             font_family: SANS_FAMILY.to_owned(),
             ..usvg::Options::default()
         };
-        let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| format!("cover: {e}"))?;
+        let tree = usvg::Tree::from_str(
+            &svg,
+            &options,
+            &usvg::Resolvers {
+                font: &self.fonts,
+                ..usvg::Resolvers::default()
+            },
+        )
+        .map_err(|e| format!("cover: {e}"))?;
         let mut pixmap =
             tiny_skia::Pixmap::new(WIDTH, HEIGHT).ok_or_else(|| "cover: no pixmap".to_owned())?;
         resvg::render(
