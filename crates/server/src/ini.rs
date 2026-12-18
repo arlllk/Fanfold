@@ -273,17 +273,15 @@ mod tests {
                 },
             ],
         );
+        // The text can hold a password: never put it in a failure message.
         let text = ini.expose_secret();
         let ao3 = text.split("\n[epub]\n").next().unwrap();
-        assert!(ao3.ends_with("slow_down_sleep_time:2\n"), "{text}");
+        assert!(ao3.ends_with("slow_down_sleep_time:2\n"), "AO3's own lines");
         assert!(
             text.ends_with("\n[www.wattpad.com]\nis_adult:true\n"),
-            "{text}"
+            "Wattpad's section"
         );
-        assert!(
-            !text.contains("example.org"),
-            "no settings, no section: {text}"
-        );
+        assert!(!text.contains("example.org"), "no settings, no section");
     }
 
     #[test]
