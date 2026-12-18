@@ -132,7 +132,7 @@ RUN mkdir /out && cargo about generate --locked --manifest-path crates/server/Ca
 
 # ----------------------------------------------------------------------- FanFicFare
 # Built apart from the runtime so no pip cache or build leftovers ship.
-FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # The base image has no shell, so every RUN below is in exec form (a JSON list), and the
 # little filesystem work there is is done by its Python.

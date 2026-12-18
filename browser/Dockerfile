@@ -16,7 +16,7 @@
 # (the browser profile: cookies, AO3's login; keep it on a volume so a restart keeps them) and
 # /tmp. The apt packages are not pinned, so the image is not reproducible byte for byte.
 
-FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # Python 3.14, not 3.15 (see browser/pyproject.toml). CI's launch test (browser-image.yml)
 # decides whether a new Python works: it runs `--self-test` in this image.
