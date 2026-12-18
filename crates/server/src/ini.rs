@@ -83,6 +83,8 @@ pub fn render_login_on_demand_ini(
 ///   (Fanfold adds the EPUB 3 form, and every series, afterwards).
 /// * No update log page: nothing may follow the story, or each update moves the reader's
 ///   place (Fanfold also takes it out of books that have one).
+/// * Wattpad, where a work deleted from AO3 can be downloaded from: its mature stories are
+///   downloaded as AO3's adult works are (no login; Wattpad's story API needs none).
 const BOOK_SETTINGS: &str = "\
 extra_titlepage_entries:collectionsHTML,kudos,hits,bookmarks,comments
 
@@ -90,6 +92,9 @@ extra_titlepage_entries:collectionsHTML,kudos,hits,bookmarks,comments
 epub_version:3.0
 calibre_series_meta:true
 include_logpage:false
+
+[www.wattpad.com]
+is_adult:true
 ";
 
 /// `ini` (one of the renderings above) followed by [`BOOK_SETTINGS`].

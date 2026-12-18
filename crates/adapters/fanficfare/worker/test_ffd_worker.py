@@ -476,6 +476,72 @@ class BrowserFetcherTest(unittest.TestCase):
         self.assertNotIn("use_camoufox=true", plain.options or [])
         self.assertIn("use_camoufox=true", through.options)
 
+    def test_a_copy_on_wattpad_is_fetched_without_the_service(self):
+        story = "https://www.wattpad.com/story/55"
+        options = w.build_options(
+            w.Request("download", story, "/tmp/w", browser=w.BrowserService("http://b", 1)), None, story
+        )
+        self.assertNotIn("use_camoufox=true", options.options or [])
+
+
+@unittest.skipUnless(HAS_FANFICFARE, "needs FanFicFare")
+class WattpadMetadataTest(unittest.TestCase):
+    """What FanFicFare's Wattpad adapter learns, read without asking Wattpad."""
+
+    def adapter(self):
+        from fanficfare import adapters
+        from fanficfare.configurable import Configuration
+
+        story = "https://www.wattpad.com/story/55-the-lighthouse-keeper"
+        config = Configuration(adapters.getConfigSectionsFor(story), "epub")
+        adapter = adapters.getAdapter(config, story)
+        info = {
+            "title": "The Lighthouse Keeper",
+            "user": {"name": "quillandink"},
+            "readCount": 1200,
+            "completed": True,
+            "description": "Reposted.",
+            "url": "https://www.wattpad.com/story/55-the-lighthouse-keeper",
+            "modifyDate": "2026-12-15T10:00:00Z",
+            "createDate": "2026-12-01T10:00:00Z",
+            "lastPublishedPart": {"createDate": "2026-12-15T10:00:00Z"},
+            "parts": [
+                {
+                    "title": "One",
+                    "url": "https://www.wattpad.com/1001-one",
+                    "createDate": "2026-12-01T10:00:00Z",
+                    "modifyDate": "2026-12-01T10:00:00Z",
+                    "photoUrl": "",
+                }
+            ],
+            "cover": "https://img.wattpad.com/cover/55-256-x.jpg",
+            "language": {"name": "English"},
+            "categories": [6],
+            "tags": ["harbor", "slowburn"],
+            "mature": False,
+        }
+        answers = {
+            adapter.API_STORYINFO % "55": json.dumps(info),
+            adapter.API_GETCATEGORIES: json.dumps([{"id": 6, "name": "Fanfiction"}]),
+        }
+        adapter.get_request = lambda url, usecache=True: answers[url]
+        adapter.setCoverImage = lambda *args, **kwargs: None
+        adapter.extractChapterUrlsAndMetadata()
+        return adapter
+
+    def test_its_tags_are_free_form_and_its_author_is_the_user(self):
+        metadata = w.work_metadata(self.adapter())
+        self.assertEqual(metadata["title"], "The Lighthouse Keeper")
+        self.assertEqual(
+            metadata["tags"], [{"kind": "freeform", "name": "harbor"}, {"kind": "freeform", "name": "slowburn"}]
+        )
+        self.assertEqual(metadata["authors"], [{"user": "quillandink", "pseud": "quillandink"}])
+        self.assertEqual(metadata["status"], "Completed")
+        self.assertEqual(
+            metadata["chapters"], [{"number": 1, "title": "One", "ao3_id": None, "posted_on": "2026-12-01"}]
+        )
+        self.assertEqual(metadata["series"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

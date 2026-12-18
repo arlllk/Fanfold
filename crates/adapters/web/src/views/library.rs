@@ -14,7 +14,8 @@ use fanfold_app::{
 use fanfold_domain::{
     Timestamp,
     metadata::{TagKind, WorkState},
-    work::SeriesId,
+    source::Source,
+    work::{SeriesId, WorkId},
 };
 use maud::{Markup, html};
 
@@ -999,6 +1000,8 @@ pub struct BookModel {
     pub entry: LibraryEntry,
     /// Everything recorded about the work (all its tags, its chapters).
     pub state: Option<WorkState>,
+    /// Where the work is downloaded from.
+    pub source: Source,
     pub moon_reader: MoonReaderButton,
 }
 
@@ -1181,9 +1184,11 @@ pub fn book_content(m: &BookModel) -> Markup {
                 p class="mono break-all" { (entry.book.file_name) }
                 p class="soft" {
                     "Saved " (when(m.now, entry.book.updated_at))
-                    @if let Some(checked) = entry.last_checked { " · checked on AO3 " (when(m.now, checked)) }
+                    @if let Some(checked) = entry.last_checked { " · last checked " (when(m.now, checked)) }
                 }
             }
+
+            (source_section(work, m.source))
 
             (danger_zone(
                 &format!("/works/{work}/delete"),
@@ -1191,6 +1196,49 @@ pub fn book_content(m: &BookModel) -> Markup {
                 "Removes the EPUB from your library and cancels queued downloads of it. Its history is kept; a new download (or an AO3 email) brings it back.",
                 &html! { input type="hidden" name="back" value="library"; },
             ))
+        }
+    }
+}
+
+/// Where the work downloads from, and the form that points it somewhere else: a Wattpad
+/// copy of a work deleted from AO3, or back to AO3.
+fn source_section(work: WorkId, source: Source) -> Markup {
+    let url = source.url_for(work);
+    html! {
+        section class="source flex flex-col gap-2 text-sm" {
+            h2 class="eyebrow" { "Downloads from" }
+            p {
+                span class="font-semibold" { (source.name()) } " · "
+                a class="mono break-all" href=(url) target="_blank" rel="noreferrer noopener" { (url) }
+            }
+            details class="group rounded-lg border border-rule px-4 py-2" {
+                summary class="cursor-pointer text-muted select-none group-open:text-ink" {
+                    "Download from another site…"
+                }
+                div class="flex flex-col gap-3 py-2" {
+                    p class="text-muted" {
+                        "Deleted from AO3? Paste the link of a copy on Wattpad: the story's page ("
+                        span class="mono" { "wattpad.com/story/…" } "), not a chapter's. "
+                        "The next download replaces this book from scratch, at the same path, so your "
+                        "e-reader keeps it. The work keeps its AO3 title, creators, tags and series."
+                    }
+                    form method="post" action=(format!("/works/{work}/source")) class="flex flex-col gap-1.5" {
+                        label for="source-url" class="sr-only" { "Link to the story on Wattpad" }
+                        div class="field-row flex gap-2" {
+                            input id="source-url" name="url" type="url" required inputmode="url" autocomplete="off"
+                                  autocapitalize="off" spellcheck="false" class="field font-mono text-sm"
+                                  placeholder="https://www.wattpad.com/story/…";
+                            button class="btn btn-primary shrink-0" type="submit" { "Use this link" }
+                        }
+                    }
+                    @if !source.is_ao3() {
+                        form method="post" action=(format!("/works/{work}/source")) {
+                            input type="hidden" name="url" value=(work.canonical_url());
+                            button class="btn" type="submit" { "Back to AO3" }
+                        }
+                    }
+                }
+            }
         }
     }
 }

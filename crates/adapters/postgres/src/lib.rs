@@ -22,6 +22,7 @@ use fanfold_app::{
 use fanfold_domain::{
     Timestamp,
     job::{Job, JobId, JobSource, JobState, Target, TargetKind},
+    source::{Source, SourceRecord},
     timestamp::{from_millis, to_millis},
     work::WorkId,
 };
@@ -430,6 +431,41 @@ impl BookCatalog for PgStore {
             .await
             .map(|r| r.rows_affected() > 0)
             .map_err(|e| backend(&e))
+    }
+
+    async fn source(&self, work: WorkId) -> Result<Option<SourceRecord>, RepoError> {
+        let row =
+            sqlx::query("SELECT site, site_id, changed_at_ms FROM work_sources WHERE work_id = $1")
+                .bind(work.to_i64())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| backend(&e))?;
+        row.map(|row| {
+            let site: String = row.try_get("site").map_err(|e| backend(&e))?;
+            let id: Option<i64> = row.try_get("site_id").map_err(|e| backend(&e))?;
+            Ok(SourceRecord {
+                source: Source::from_parts(&site, id)
+                    .ok_or_else(|| RepoError::Backend("corrupt work_sources row".into()))?,
+                changed_at: ts(row.try_get("changed_at_ms").map_err(|e| backend(&e))?)?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn set_source(&self, work: WorkId, record: &SourceRecord) -> Result<(), RepoError> {
+        sqlx::query(
+            "INSERT INTO work_sources (work_id, site, site_id, changed_at_ms) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (work_id) DO UPDATE
+             SET site = EXCLUDED.site, site_id = EXCLUDED.site_id, changed_at_ms = EXCLUDED.changed_at_ms",
+        )
+        .bind(work.to_i64())
+        .bind(record.source.site())
+        .bind(record.source.site_id())
+        .bind(to_millis(record.changed_at))
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(|e| backend(&e))
     }
 
     /// `file_name` is deliberately absent from the `DO UPDATE` list: once a book

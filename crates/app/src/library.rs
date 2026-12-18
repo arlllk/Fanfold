@@ -1,4 +1,5 @@
-//! Use cases behind the delete buttons: remove a book, or a series and its books.
+//! Use cases behind the book and series pages' buttons: remove a book, or a series and its
+//! books; download a work from somewhere other than AO3.
 //!
 //! A book's metadata history is kept: only the file and the library's record of it go.
 //! Deleting a series stops following it and deletes each of its books, except those that
@@ -9,7 +10,8 @@
 use std::sync::Arc;
 
 use fanfold_domain::{
-    job::{Job, JobId, JobState, Target},
+    job::{Job, JobId, JobSource, JobState, Target},
+    source::{Source, SourceRecord, SourceUrlError, parse_source_url},
     work::{SeriesId, WorkId},
 };
 use thiserror::Error;
@@ -17,8 +19,8 @@ use thiserror::Error;
 use crate::{
     error::{RepoError, StoreError},
     ports::{
-        BookCatalog, Clock, JobFilter, JobRepository, LibraryStore, LogEntry, LogLevel,
-        MetadataStore,
+        BookCatalog, Clock, EnqueueOutcome, JobFilter, JobRepository, LibraryStore, LogEntry,
+        LogLevel, MetadataStore,
     },
 };
 
@@ -33,6 +35,28 @@ pub enum DeleteError {
     Repo(#[from] RepoError),
     #[error("cannot delete the file: {0}")]
     Store(#[from] StoreError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SourceError {
+    #[error(transparent)]
+    InvalidUrl(#[from] SourceUrlError),
+    #[error("{0} is downloading right now; try again when it finishes")]
+    Busy(Target),
+    #[error(transparent)]
+    Repo(#[from] RepoError),
+}
+
+/// What pointing a work at a source did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceChanged {
+    pub source: Source,
+    /// `false` when the work already downloaded from there: only a download was queued.
+    pub changed: bool,
+    /// The download that fetches it from there.
+    pub job: JobId,
+    /// That download was already queued (and now runs as soon as it can).
+    pub already_active: bool,
 }
 
 /// What deleting a book did.
@@ -156,6 +180,69 @@ impl LibraryAdmin {
             kept,
             was_followed,
             cancelled,
+        })
+    }
+
+    /// Download `work` from `url` from now on (a Wattpad copy of the work, or the work's own
+    /// AO3 page to go back), and queue a download from there. The next download replaces the
+    /// stored book from scratch (see [`SourceRecord::predates`]); it keeps its path.
+    pub async fn change_source(
+        &self,
+        work: WorkId,
+        url: &str,
+    ) -> Result<SourceChanged, SourceError> {
+        let source = parse_source_url(url, work)?;
+        let target = Target::Work(work);
+        let active = self.active_jobs().await?;
+        if let Some(job) = active
+            .iter()
+            .find(|j| j.state == JobState::Running && j.target == target)
+        {
+            return Err(SourceError::Busy(job.target));
+        }
+        let now = self.clock.now();
+        let current = self.catalog.source(work).await?.map(|r| r.source);
+        let changed = current.unwrap_or_default() != source;
+        if changed {
+            self.catalog
+                .set_source(
+                    work,
+                    &SourceRecord {
+                        source,
+                        changed_at: now,
+                    },
+                )
+                .await?;
+        }
+        let outcome = self.jobs.enqueue(target, JobSource::Manual, now).await?;
+        let already_active = matches!(outcome, EnqueueOutcome::AlreadyActive(_));
+        let job = match outcome {
+            EnqueueOutcome::Created(job) => job.id,
+            EnqueueOutcome::AlreadyActive(id) => {
+                // A download waiting out a back-off (AO3 had deleted the work, say) runs now.
+                if let Some(mut job) = active.into_iter().find(|j| j.id == id)
+                    && job.expedite(now).is_ok()
+                {
+                    self.jobs.save(&job).await?;
+                }
+                id
+            }
+        };
+        let line = if changed {
+            format!(
+                "the work now downloads from {}: {}",
+                source.name(),
+                source.url_for(work)
+            )
+        } else {
+            format!("the work already downloads from {}", source.name())
+        };
+        self.log(job, line).await;
+        Ok(SourceChanged {
+            source,
+            changed,
+            job,
+            already_active,
         })
     }
 

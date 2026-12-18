@@ -121,7 +121,7 @@ fuzz target seconds="60":
 
 # Every fuzz target for a short time.
 fuzz-all seconds="30":
-    for t in work_url mail_links book_file_name worker_output config ini_render discord_sanitize form_ids csrf event_payload html_escape jmap_email sender_filter search_query; do \
+    for t in work_url source_url mail_links book_file_name worker_output config ini_render discord_sanitize form_ids csrf event_payload html_escape jmap_email sender_filter search_query; do \
         just fuzz $t {{seconds}}; \
     done
 

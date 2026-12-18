@@ -19,6 +19,7 @@ use fanfold_domain::{
         Author, Chapter, FollowSource, SeriesMetadata, SeriesPart, Tag, TagKind, WorkFacts,
         WorkMetadata, WorkState, WorkStats, WorkVersionChanges,
     },
+    source::{Source, SourceRecord},
     work::{SeriesId, WorkId},
 };
 use tokio::sync::broadcast;
@@ -247,6 +248,11 @@ pub trait BookCatalog: Send + Sync {
     async fn titles(&self, works: &[WorkId]) -> Result<HashMap<WorkId, String>, RepoError>;
     /// Forget a work's book. Returns whether there was one.
     async fn remove(&self, work: WorkId) -> Result<bool, RepoError>;
+    /// Where the work is downloaded from; `None` when it was never changed (AO3). Kept when
+    /// the book is removed: it belongs to the work.
+    async fn source(&self, work: WorkId) -> Result<Option<SourceRecord>, RepoError>;
+    /// Replace the work's source.
+    async fn set_source(&self, work: WorkId, record: &SourceRecord) -> Result<(), RepoError>;
 }
 
 // --------------------------------------------------------------------- library
@@ -500,6 +506,8 @@ pub trait MetadataStore: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadRequest {
     pub work: WorkId,
+    /// Where to fetch it: the work's AO3 page, or a copy elsewhere.
+    pub source: Source,
     /// Existing library file to update incrementally, when there is one.
     pub existing: Option<PathBuf>,
 }

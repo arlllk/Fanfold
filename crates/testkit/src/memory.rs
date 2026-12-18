@@ -29,6 +29,7 @@ use fanfold_domain::{
         Author, Changes, FollowSource, SeriesFacts, SeriesMetadata, SeriesPart, Tag, WorkFacts,
         WorkMetadata, WorkState, WorkStats, WorkVersionChanges, plan_work_update,
     },
+    source::SourceRecord,
     timestamp,
     work::{SeriesId, WorkId},
 };
@@ -89,6 +90,7 @@ struct JobsState {
     jobs: BTreeMap<JobId, Job>,
     logs: HashMap<JobId, Vec<LogEntry>>,
     books: HashMap<WorkId, BookRecord>,
+    sources: HashMap<WorkId, SourceRecord>,
     works: HashMap<WorkId, MemWork>,
     series: HashMap<SeriesId, MemSeries>,
     next_version: u64,
@@ -487,6 +489,15 @@ impl BookCatalog for InMemoryJobs {
 
     async fn remove(&self, work: WorkId) -> Result<bool, RepoError> {
         Ok(self.state()?.books.remove(&work).is_some())
+    }
+
+    async fn source(&self, work: WorkId) -> Result<Option<SourceRecord>, RepoError> {
+        Ok(self.state()?.sources.get(&work).copied())
+    }
+
+    async fn set_source(&self, work: WorkId, record: &SourceRecord) -> Result<(), RepoError> {
+        self.state()?.sources.insert(work, *record);
+        Ok(())
     }
 }
 

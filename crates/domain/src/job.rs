@@ -350,6 +350,17 @@ impl Job {
         Ok(())
     }
 
+    /// A queued job waiting out a back-off may run now (what it fetches changed, so the
+    /// back-off no longer applies). Stays `Queued`; its budget is untouched.
+    pub fn expedite(&mut self, now: Timestamp) -> Result<(), TransitionError> {
+        self.expect(&[JobState::Queued], "expedite")?;
+        if self.next_attempt_at > now {
+            self.next_attempt_at = now;
+            self.updated_at = now;
+        }
+        Ok(())
+    }
+
     /// `Running -> Queued` without spending budget: used after a crash, when a
     /// job was left running by a process that no longer exists.
     pub fn requeue_orphan(&mut self, now: Timestamp) -> Result<(), TransitionError> {
@@ -395,6 +406,27 @@ mod tests {
         assert_eq!(JobId::new(7).get(), 7);
         assert_eq!(JobId::new(-3).get(), -3);
         assert_eq!(JobId::new(7).to_string(), "7");
+    }
+
+    #[test]
+    fn a_waiting_job_can_be_brought_forward_and_only_a_queued_one() {
+        let mut job = running();
+        job.fail(t(10), FailureKind::Transient, "boom".into(), &POLICY, 0.5)
+            .unwrap();
+        assert_eq!(job.next_attempt_at, t(70));
+        job.expedite(t(20)).unwrap();
+        assert_eq!(
+            (job.state, job.next_attempt_at, job.updated_at),
+            (JobState::Queued, t(20), t(20))
+        );
+        assert_eq!(job.attempt, 1, "the budget is untouched");
+        job.expedite(t(30)).unwrap();
+        assert_eq!(
+            (job.next_attempt_at, job.updated_at),
+            (t(20), t(20)),
+            "never pushed back"
+        );
+        assert!(running().expedite(t(5)).is_err());
     }
 
     #[test]

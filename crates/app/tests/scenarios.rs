@@ -1390,3 +1390,227 @@ async fn nothing_is_deleted_while_one_of_the_series_works_is_downloading() {
             .is_some()
     );
 }
+
+// ------------------------------------------------------------------ sources
+
+const WATTPAD_LINK: &str = "https://www.wattpad.com/story/77-the-story";
+
+fn wattpad(story: u64) -> fanfold_domain::source::Source {
+    fanfold_domain::source::Source::Wattpad(
+        fanfold_domain::source::WattpadStoryId::new(story).unwrap(),
+    )
+}
+
+/// A work in the library that AO3 then deleted (the returned failed job), pointed at its
+/// Wattpad copy (the returned change), which was then downloaded.
+async fn moved_to_wattpad(h: &Harness) -> (JobId, fanfold_app::library::SourceChanged) {
+    let work = WorkId::new(5).unwrap();
+    h.enqueue(5).await;
+    h.downloader.push_ok("Story");
+    h.worker.run_once().await.unwrap();
+
+    h.clock.advance(Duration::from_secs(3600));
+    let gone = h.enqueue(5).await;
+    h.downloader
+        .push_err(FailureKind::NotFound, "story does not exist");
+    h.worker.run_once().await.unwrap();
+    assert_eq!(h.job(gone).await.state, JobState::Failed);
+
+    h.clock.advance(Duration::from_secs(60));
+    let changed = library_admin(h)
+        .change_source(work, WATTPAD_LINK)
+        .await
+        .unwrap();
+    h.downloader.push_ok_with("Story [Completed]", |m| {
+        m.facts.chapters_posted = 3;
+        m.facts.status = "Completed".into();
+        m.facts.rating = "Mature".into();
+        for author in &mut m.authors {
+            author.user = "wattpad_user".into();
+        }
+        m.tags = vec![Tag {
+            kind: TagKind::Freeform,
+            name: "reposted".into(),
+        }];
+        m.stats.hits = Some(99_999);
+    });
+    h.worker.run_once().await.unwrap();
+    (gone, changed)
+}
+
+#[tokio::test]
+async fn a_work_deleted_from_ao3_is_downloaded_from_its_wattpad_copy_into_the_same_book() {
+    let h = Harness::new();
+    let work = WorkId::new(5).unwrap();
+    let (gone, changed) = moved_to_wattpad(&h).await;
+    assert_eq!(
+        (changed.source, changed.changed, changed.already_active),
+        (wattpad(77), true, false)
+    );
+
+    let request = h.downloader.requests().last().cloned().unwrap();
+    assert_eq!(request.source, wattpad(77));
+    assert_eq!(
+        request.existing, None,
+        "the AO3 book is replaced, not extended"
+    );
+    assert_eq!(h.job(changed.job).await.state, JobState::Succeeded);
+    assert_eq!(
+        h.library.published().last().unwrap().0,
+        "single/Author/Story 5.epub",
+        "same path: the e-reader keeps its place"
+    );
+    let book = fanfold_app::ports::BookCatalog::get(h.jobs.as_ref(), work)
+        .await
+        .unwrap();
+    assert_eq!(book.unwrap().title, "Story");
+    let logs: Vec<String> = h
+        .jobs
+        .logs(changed.job)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| l.message)
+        .collect();
+    for line in [
+        "the work now downloads from Wattpad: https://www.wattpad.com/story/77",
+        "downloading from Wattpad: https://www.wattpad.com/story/77",
+        fanfold_app::worker::SOURCE_CHANGED_NOTE,
+    ] {
+        assert!(logs.iter().any(|l| l == line), "{line}: {logs:?}");
+    }
+    assert_eq!(
+        h.job(gone).await.resolved_by,
+        Some(changed.job),
+        "the AO3 failure is resolved"
+    );
+
+    // The copy brought the text; AO3's record kept the rest.
+    let state = h.jobs.work_state(work).await.unwrap().unwrap();
+    assert_eq!(state.facts.chapters_posted, 3);
+    assert_eq!(state.facts.status, "Completed");
+    assert_eq!(state.facts.rating, "General Audiences");
+    assert_eq!(state.facts.title, "Story");
+    assert_eq!(state.authors[0].user, "Author");
+    assert_eq!(state.tags[0].name, "Some Fandom");
+    assert_eq!(h.jobs.work_history(work).stats.last().unwrap().1.hits, None);
+}
+
+#[tokio::test]
+async fn a_wattpad_made_book_is_updated_from_wattpad_until_the_work_goes_back_to_ao3() {
+    use fanfold_domain::source::Source;
+
+    let h = Harness::new();
+    let work = WorkId::new(5).unwrap();
+    moved_to_wattpad(&h).await;
+
+    h.clock.advance(Duration::from_secs(3600));
+    h.enqueue(5).await;
+    h.downloader.push_ok("Story");
+    h.worker.run_once().await.unwrap();
+    let request = h.downloader.requests().last().cloned().unwrap();
+    assert_eq!(request.source, wattpad(77));
+    assert!(request.existing.is_some(), "now an ordinary update");
+
+    // The work's own AO3 link switches back, again from scratch.
+    h.clock.advance(Duration::from_secs(60));
+    let back = library_admin(&h)
+        .change_source(work, "https://archiveofourown.org/works/5")
+        .await
+        .unwrap();
+    assert_eq!((back.source, back.changed), (Source::Ao3, true));
+    h.downloader.push_ok("Story");
+    h.worker.run_once().await.unwrap();
+    let request = h.downloader.requests().last().cloned().unwrap();
+    assert_eq!((request.source, request.existing), (Source::Ao3, None));
+}
+
+#[tokio::test]
+async fn pointing_a_work_at_where_it_already_downloads_from_only_queues_a_download() {
+    use fanfold_app::ports::BookCatalog as _;
+
+    let h = Harness::new();
+    let work = WorkId::new(5).unwrap();
+    let admin = library_admin(&h);
+    let same = admin
+        .change_source(work, "https://archiveofourown.org/works/5")
+        .await
+        .unwrap();
+    assert!(!same.changed);
+    assert_eq!(h.jobs.source(work).await.unwrap(), None, "nothing recorded");
+    let logs = h.jobs.logs(same.job).await.unwrap();
+    assert_eq!(
+        logs.last().unwrap().message,
+        "the work already downloads from AO3"
+    );
+
+    // A queued download is reused.
+    let first = admin.change_source(work, WATTPAD_LINK).await.unwrap();
+    assert_eq!(
+        (first.changed, first.already_active, first.job),
+        (true, true, same.job)
+    );
+    let recorded = h.jobs.source(work).await.unwrap().unwrap();
+    h.clock.advance(Duration::from_secs(60));
+    let again = admin.change_source(work, WATTPAD_LINK).await.unwrap();
+    assert!(!again.changed);
+    assert_eq!(
+        h.jobs.source(work).await.unwrap(),
+        Some(recorded),
+        "the change time stays: a book made since is not thrown away"
+    );
+}
+
+#[tokio::test]
+async fn a_bad_link_or_a_running_download_changes_nothing() {
+    use fanfold_app::{library::SourceError, ports::BookCatalog as _};
+    use fanfold_domain::source::SourceUrlError;
+
+    let h = Harness::new();
+    let work = WorkId::new(5).unwrap();
+    let admin = library_admin(&h);
+    for (link, err) in [
+        (
+            "https://www.wattpad.com/123-a-chapter",
+            SourceUrlError::WattpadPart,
+        ),
+        (
+            "https://archiveofourown.org/works/6",
+            SourceUrlError::OtherWork,
+        ),
+        ("https://example.com/story/1", SourceUrlError::Host),
+    ] {
+        assert_eq!(
+            admin.change_source(work, link).await.unwrap_err(),
+            SourceError::InvalidUrl(err),
+            "{link}"
+        );
+    }
+    h.enqueue(5).await;
+    h.jobs.claim_next(h.clock_now()).await.unwrap().unwrap(); // now running
+    assert_eq!(
+        admin.change_source(work, WATTPAD_LINK).await.unwrap_err(),
+        SourceError::Busy(Target::Work(work))
+    );
+    assert_eq!(h.jobs.source(work).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_download_waiting_out_a_back_off_runs_as_soon_as_the_source_changes() {
+    let h = Harness::new();
+    let work = WorkId::new(5).unwrap();
+    let id = h.enqueue(5).await;
+    h.downloader.push_err(FailureKind::Transient, "flaky");
+    assert!(retrying(&h.worker.run_once().await.unwrap()));
+    assert!(h.job(id).await.next_attempt_at > h.clock_now());
+
+    let changed = library_admin(&h)
+        .change_source(work, WATTPAD_LINK)
+        .await
+        .unwrap();
+    assert_eq!((changed.job, changed.already_active), (id, true));
+    assert_eq!(h.job(id).await.next_attempt_at, h.clock_now());
+    h.downloader.push_ok("Story");
+    h.worker.run_once().await.unwrap();
+    assert_eq!(h.downloader.requests().last().unwrap().source, wattpad(77));
+}

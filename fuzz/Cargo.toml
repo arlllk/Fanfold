@@ -35,6 +35,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "source_url"
+path = "fuzz_targets/source_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mail_links"
 path = "fuzz_targets/mail_links.rs"
 test = false
