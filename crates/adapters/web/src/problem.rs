@@ -24,6 +24,7 @@ const RESERVED: [&str; 5] = ["type", "title", "status", "detail", "instance"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProblemType {
     InvalidWorkUrl,
+    InvalidSourceUrl,
     JobNotFound,
     InvalidJobState,
     AlreadyActive,
@@ -37,6 +38,7 @@ impl ProblemType {
     pub const fn uri(self) -> &'static str {
         match self {
             Self::InvalidWorkUrl => "urn:fanfold:problem:invalid-work-url",
+            Self::InvalidSourceUrl => "urn:fanfold:problem:invalid-source-url",
             Self::JobNotFound => "urn:fanfold:problem:job-not-found",
             Self::InvalidJobState => "urn:fanfold:problem:invalid-job-state",
             Self::AlreadyActive => "urn:fanfold:problem:already-active",
@@ -247,6 +249,30 @@ impl From<&fanfold_app::library::DeleteError> for ProblemDetails {
             DeleteError::Repo(e) => Self::from(&AppError::Repo(e.clone())),
             DeleteError::Store(_) => Self::about_blank(StatusCode::INTERNAL_SERVER_ERROR)
                 .with_detail("The file could not be deleted; the server log has the details."),
+        }
+    }
+}
+
+impl From<&fanfold_app::library::SourceError> for ProblemDetails {
+    fn from(err: &fanfold_app::library::SourceError) -> Self {
+        use fanfold_app::library::SourceError;
+        match err {
+            SourceError::InvalidUrl(e) => Self::typed(
+                ProblemType::InvalidSourceUrl,
+                "Not a link Fanfold can download from",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .with_detail(format!(
+                "The value must be a link to a Wattpad story, or this work's own AO3 link: {e}."
+            ))
+            .with_extension(
+                "errors",
+                json!([{ "pointer": "#/url", "detail": e.to_string() }]),
+            ),
+            SourceError::Busy(_) => {
+                Self::about_blank(StatusCode::CONFLICT).with_detail(err.to_string())
+            }
+            SourceError::Repo(e) => Self::from(&AppError::Repo(e.clone())),
         }
     }
 }

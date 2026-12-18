@@ -215,6 +215,36 @@ impl WorkMetadata {
             chapters: self.chapters.clone(),
         }
     }
+
+    /// This observation, made on a site other than AO3 (a copy of the work elsewhere), laid
+    /// over what AO3 last said: the other site tells what the story's text is now (its
+    /// chapters, length, status and last update), AO3's record keeps everything the copy
+    /// only knows worse or not at all (title, creators, summary, rating, tags, series). The
+    /// counters are dropped: another site's reads are not AO3's hits. A length of 0 is "not
+    /// known" (FanFicFare does not count Wattpad's words), so AO3's stands.
+    #[must_use]
+    pub fn over_ao3_record(self, ao3: &WorkState) -> Self {
+        let observed = self.facts;
+        Self {
+            facts: WorkFacts {
+                status: observed.status,
+                updated_on: observed.updated_on,
+                chapters_posted: observed.chapters_posted,
+                chapters_total: observed.chapters_total,
+                words: if observed.words == 0 {
+                    ao3.facts.words
+                } else {
+                    observed.words
+                },
+                ..ao3.facts.clone()
+            },
+            authors: ao3.authors.clone(),
+            tags: ao3.tags.clone(),
+            series: ao3.series.clone(),
+            stats: WorkStats::default(),
+            ..self
+        }
+    }
 }
 
 /// Spans to close and to open for one list. `opened` carries each item's position in the
@@ -387,6 +417,70 @@ mod tests {
             }],
             chapters: vec![],
         }
+    }
+
+    #[test]
+    fn a_copy_elsewhere_brings_its_text_and_keeps_ao3_s_details() {
+        let ao3 = state(vec![tag(TagKind::Fandom, "Original Work")]);
+        let chapter = Chapter {
+            number: 1,
+            title: "One".into(),
+            ao3_id: None,
+            posted_on: None,
+        };
+        let copy = WorkMetadata {
+            work: WorkId::new(10_000_001).unwrap(),
+            facts: WorkFacts {
+                title: "The Keeper and the Logbook [Wattpad]".into(),
+                byline: "someone_else".into(),
+                summary_html: "<p>Reposted.</p>".into(),
+                language: "Español".into(),
+                rating: "Mature".into(),
+                restricted: true,
+                status: "In-Progress".into(),
+                published_on: Some(jiff::civil::date(2026, 12, 1)),
+                updated_on: Some(jiff::civil::date(2026, 12, 15)),
+                chapters_posted: 21,
+                chapters_total: None,
+                words: 130_000,
+            },
+            authors: vec![],
+            tags: vec![tag(TagKind::Freeform, "reposted")],
+            series: vec![],
+            chapters: vec![chapter.clone()],
+            stats: WorkStats {
+                hits: Some(5),
+                ..WorkStats::default()
+            },
+            raw: serde_json::json!({"site": "wattpad"}),
+        };
+        let merged = copy.over_ao3_record(&ao3);
+        assert_eq!(
+            merged.facts,
+            WorkFacts {
+                status: "In-Progress".into(),
+                updated_on: Some(jiff::civil::date(2026, 12, 15)),
+                chapters_posted: 21,
+                chapters_total: None,
+                words: 130_000,
+                ..facts()
+            }
+        );
+        assert_eq!(merged.authors, ao3.authors);
+        assert_eq!(merged.tags, ao3.tags);
+        assert_eq!(merged.series, ao3.series);
+        assert_eq!(merged.chapters, [chapter]);
+        assert_eq!(merged.stats, WorkStats::default());
+        assert_eq!(merged.raw, serde_json::json!({"site": "wattpad"}));
+        assert_eq!(merged.work, WorkId::new(10_000_001).unwrap());
+
+        let mut uncounted = merged;
+        uncounted.facts.words = 0;
+        assert_eq!(
+            uncounted.over_ao3_record(&ao3).facts.words,
+            120_000,
+            "an unknown length keeps AO3's"
+        );
     }
 
     #[test]

@@ -583,6 +583,10 @@ TAG_LISTS = (
     ("characters", "character"),
     ("freeformtags", "freeform"),
 )
+# Wattpad has one kind of tag, which FanFicFare calls "genre": they are free-form tags. (Not
+# for AO3, where FanFicFare also copies the free-form tags into "genre".)
+WATTPAD_TAG_LISTS = (("genre", "freeform"),)
+WATTPAD_DOMAIN = "www.wattpad.com"
 SERIES_SLOTS = 10
 AO3_ID = re.compile(r"/(works|series|chapters|users|pseuds)/([^/?#]+)")
 
@@ -629,7 +633,8 @@ def work_metadata(adapter: BaseSiteAdapter) -> dict[str, object]:
         found = ids_in(urls[i] if i < len(urls) else "")
         authors.append({"user": found.get("users", name), "pseud": found.get("pseuds", name)})
 
-    tags = [{"kind": kind, "name": name} for key, kind in TAG_LISTS for name in listed(key)]
+    lists = WATTPAD_TAG_LISTS if adapter.getSiteDomain() == WATTPAD_DOMAIN else TAG_LISTS
+    tags = [{"kind": kind, "name": name} for key, kind in lists for name in listed(key)]
 
     series = []
     for slot in range(SERIES_SLOTS):
@@ -745,9 +750,11 @@ def build_options(request: Request, existing: str | None, target: str) -> Values
     argv = ["--non-interactive", "-f", "epub"]
     if request.personal_ini:
         argv += ["-c", request.personal_ini]
-    if request.browser:
+    if request.browser and is_ao3_page(request.url):
         # FanFicFare's own switch for its browser fetcher, which install_browser_fetcher
-        # points at fanfold-browser.
+        # points at fanfold-browser. Only for AO3, which needs it (Cloudflare, its bot
+        # filter) and which the service is limited to; a copy elsewhere (Wattpad's JSON API)
+        # is fetched over plain HTTP.
         argv += ["-o", "use_camoufox=true"]
     if existing:
         argv += ["-u"]

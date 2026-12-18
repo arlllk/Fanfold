@@ -198,10 +198,13 @@ impl FanFicFareDownloader {
 
     fn task_url(&self, task: Task<'_>) -> Result<String, DownloadError> {
         match task {
-            Task::Download(request) => Ok(self
+            // The template stands for AO3 (tests point it at FanFicFare's offline site);
+            // a copy elsewhere is fetched from its own address.
+            Task::Download(request) if request.source.is_ao3() => Ok(self
                 .config
                 .url_template
                 .replace("{id}", &request.work.to_string())),
+            Task::Download(request) => Ok(request.source.url_for(request.work)),
             Task::ListSeries(series) => self.series_url(series).ok_or_else(|| {
                 self.error(
                     FailureKind::Permanent,
@@ -419,7 +422,10 @@ impl Downloader for FanFicFareDownloader {
 mod tests {
     use std::sync::Mutex;
 
-    use fanfold_domain::work::WorkId;
+    use fanfold_domain::{
+        source::{Source, WattpadStoryId},
+        work::WorkId,
+    };
 
     use super::*;
     use crate::runner::{ProcessOutput, TokioProcessRunner};
@@ -479,8 +485,25 @@ mod tests {
     fn request(existing: Option<PathBuf>) -> DownloadRequest {
         DownloadRequest {
             work: WorkId::new(42).unwrap(),
+            source: Source::Ao3,
             existing,
         }
+    }
+
+    #[tokio::test]
+    async fn a_copy_elsewhere_is_fetched_from_its_own_address() {
+        let scratch = tempfile::tempdir().unwrap();
+        let runner = ScriptedRunner::new(vec![out(
+            r#"{"status":"error","kind":"not_found","message":"gone"}"#,
+        )]);
+        let dl = downloader(Arc::clone(&runner), scratch.path());
+        let wattpad = DownloadRequest {
+            source: Source::Wattpad(WattpadStoryId::new(555).unwrap()),
+            ..request(None)
+        };
+        dl.download(&wattpad).await.unwrap_err();
+        let req: serde_json::Value = serde_json::from_slice(&runner.specs()[0].stdin).unwrap();
+        assert_eq!(req["url"], "https://www.wattpad.com/story/555");
     }
 
     #[tokio::test]

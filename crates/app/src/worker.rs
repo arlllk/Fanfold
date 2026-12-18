@@ -12,6 +12,7 @@ use fanfold_domain::{
     library::{series_book_path, series_folder, single_book_path},
     metadata::FollowSource,
     retry::RetryPolicy,
+    source::Source,
     work::{SeriesId, WorkId},
 };
 
@@ -116,6 +117,10 @@ pub const ATTEMPT_START_PREFIX: &str = "starting attempt";
 pub const FORCED_NOTE: &str =
     "forced: downloading from scratch; the stored book is replaced only if this succeeds";
 
+/// Logged when the stored book was made from the work's previous source.
+pub const SOURCE_CHANGED_NOTE: &str = "the book was made from the work's previous source: \
+     downloading from scratch; the stored book is replaced only if this succeeds";
+
 /// Logged when a download found something about the work that changed.
 pub const METADATA_CHANGED_NOTE: &str = "the work's details changed: recorded a new version";
 
@@ -129,6 +134,24 @@ fn same_chapter(
     match (a.ao3_id, b.ao3_id) {
         (Some(x), Some(y)) => x == y,
         _ => a.number == b.number && a.title == b.title,
+    }
+}
+
+/// A copy of the work elsewhere tells what its text is now; AO3's record (`previous`) keeps
+/// the rest ([`WorkMetadata::over_ao3_record`]), and the book keeps its AO3 title.
+///
+/// [`WorkMetadata::over_ao3_record`]: fanfold_domain::metadata::WorkMetadata::over_ao3_record
+fn keep_ao3_record(
+    source: Source,
+    previous: Option<&fanfold_domain::metadata::WorkState>,
+    book: &mut DownloadedBook,
+) {
+    if let Some(ao3) = previous.filter(|_| !source.is_ao3())
+        && let Some(observed) = book.metadata.take()
+    {
+        let merged = observed.over_ao3_record(ao3);
+        book.title.clone_from(&merged.facts.title);
+        book.metadata = Some(merged);
     }
 }
 
@@ -235,32 +258,32 @@ impl Worker {
             .get(work)
             .await
             .map_err(|e| internal(e.to_string()))?;
-        let stored = match &record {
-            Some(r)
-                if self
-                    .ports
-                    .library
-                    .exists(&r.file_name)
-                    .await
-                    .unwrap_or(false) =>
-            {
-                Some(self.ports.library.path_of(&r.file_name))
-            }
-            _ => None,
-        };
+        let stored = self.stored_book(record.as_ref()).await;
         let updated = stored.is_some();
+        let (source, other_site) = self
+            .source_for(job, work, record.as_ref().filter(|_| updated))
+            .await?;
         // A forced retry replaces the stored book instead of updating it: it may be the one
         // that was downloaded wrong. It keeps its path (below) for the e-reader.
-        let existing = if job.force { None } else { stored };
+        let existing = if job.force || other_site {
+            None
+        } else {
+            stored
+        };
 
-        let book = self
+        let mut book = self
             .ports
             .downloader
-            .download(&DownloadRequest { work, existing })
+            .download(&DownloadRequest {
+                work,
+                source,
+                existing,
+            })
             .await?;
 
         // The chapters recorded before this download tell what an update added.
         let previous = self.ports.metadata.work_state(work).await.ok().flatten();
+        keep_ao3_record(source, previous.as_ref(), &mut book);
         // What the site said is recorded first, even when the book itself did not change.
         if let Err(err) = self.record_metadata(job, &book).await {
             self.ports.downloader.release(&book).await;
@@ -336,6 +359,48 @@ impl Worker {
             log: book.log,
             details,
         })
+    }
+
+    /// The library file of `record`, if it is still there.
+    async fn stored_book(&self, record: Option<&BookRecord>) -> Option<std::path::PathBuf> {
+        let record = record?;
+        let library = &self.ports.library;
+        library
+            .exists(&record.file_name)
+            .await
+            .unwrap_or(false)
+            .then(|| library.path_of(&record.file_name))
+    }
+
+    /// Where to download `work` from, and whether `stored` (the book in the library) was
+    /// made from another site: a book made before the source changed is replaced from
+    /// scratch, since updating it would append one site's chapters to the other's.
+    async fn source_for(
+        &self,
+        job: &Job,
+        work: WorkId,
+        stored: Option<&BookRecord>,
+    ) -> Result<(Source, bool), DownloadError> {
+        let record = self
+            .ports
+            .catalog
+            .source(work)
+            .await
+            .map_err(|e| internal(e.to_string()))?;
+        let source = record.map_or_default(|r| r.source);
+        if !source.is_ao3() {
+            let url = source.url_for(work);
+            let line = format!("downloading from {}: {url}", source.name());
+            self.log(job, LogLevel::Info, line).await;
+        }
+        let other_site = record
+            .zip(stored)
+            .is_some_and(|(changed, book)| changed.predates(book.updated_at));
+        if other_site && !job.force {
+            self.log(job, LogLevel::Info, SOURCE_CHANGED_NOTE.to_owned())
+                .await;
+        }
+        Ok((source, other_site))
     }
 
     /// Write Fanfold's metadata and cover into the book. Best effort: a book

@@ -1964,3 +1964,81 @@ async fn deleting_from_a_book_page_returns_to_the_library() {
     assert!(after.contains("The book was deleted from the library"));
     assert!(after.contains("Your library is empty"));
 }
+
+#[tokio::test]
+async fn a_book_page_points_its_work_at_a_wattpad_copy_and_back() {
+    let rig = rig();
+    rig.observed(5, |_| {}).await;
+    let page = get(&rig.ui, "/library/5").await.body;
+    assert!(page.contains("Downloads from"), "{page}");
+    assert!(page.contains(r#"action="/works/5/source""#));
+    assert!(page.contains("https://archiveofourown.org/works/5"));
+    assert!(!page.contains("Back to AO3"), "already on AO3");
+
+    let reply = post(
+        &rig.ui,
+        "/works/5/source",
+        &form(&[("url", "https://www.wattpad.com/story/77-the-keeper")]),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    let job = rig.jobs.all_jobs().last().unwrap().id;
+    assert_eq!(
+        reply.location(),
+        format!("/library/5?source={job}&wattpad=1&changed=1")
+    );
+    let after = get(&rig.ui, reply.location()).await.body;
+    assert!(after.contains("Now downloading from Wattpad"), "{after}");
+    assert!(after.contains("https://www.wattpad.com/story/77"));
+    assert!(after.contains("Back to AO3"));
+    assert!(after.contains(r#"name="url" value="https://archiveofourown.org/works/5""#));
+
+    let back = post(
+        &rig.ui,
+        "/works/5/source",
+        &form(&[("url", "https://archiveofourown.org/works/5")]),
+    )
+    .await;
+    assert_eq!(
+        back.location(),
+        format!("/library/5?source={job}&wattpad=0&changed=1"),
+        "the queued download is reused"
+    );
+}
+
+#[tokio::test]
+async fn a_chapter_link_is_refused_with_a_problem_that_says_what_to_paste() {
+    let rig = rig();
+    rig.observed(5, |_| {}).await;
+    let json = send(
+        &rig.ui,
+        Method::POST,
+        "/works/5/source",
+        &[
+            ("content-type", "application/x-www-form-urlencoded"),
+            ("sec-fetch-site", "same-origin"),
+        ],
+        &form(&[("url", "https://www.wattpad.com/987654-chapter-one")]),
+    )
+    .await;
+    assert_eq!(json.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        json.headers[header::CONTENT_TYPE],
+        "application/problem+json"
+    );
+    let doc: serde_json::Value = serde_json::from_str(&json.body).unwrap();
+    assert_eq!(doc["type"], "urn:fanfold:problem:invalid-source-url");
+    assert_eq!(doc["errors"][0]["pointer"], "#/url");
+    assert!(
+        doc["errors"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("wattpad.com/story/"),
+        "{doc}"
+    );
+    assert_eq!(rig.jobs.all_jobs(), Vec::new());
+    assert_eq!(
+        post(&rig.ui, "/works/0/source", "").await.status,
+        StatusCode::NOT_FOUND
+    );
+}

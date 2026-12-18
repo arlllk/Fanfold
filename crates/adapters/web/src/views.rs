@@ -106,6 +106,13 @@ pub enum Notice {
         deleted: u32,
         kept: u32,
     },
+    /// A work was pointed at a source (`wattpad`, else AO3); `changed: false` when it already
+    /// downloaded from there. `job` is the download that fetches it.
+    SourceChanged {
+        job: JobId,
+        wattpad: bool,
+        changed: bool,
+    },
 }
 
 impl Notice {
@@ -122,7 +129,13 @@ impl Notice {
                 .filter(|n| *n > 0)
                 .map(|n| JobId::new(i64::from(n)))
         };
-        if let Some(job) = id("added") {
+        if let Some(job) = id("source") {
+            Some(Self::SourceChanged {
+                job,
+                wattpad: num("wattpad") == Some(1),
+                changed: num("changed") != Some(0),
+            })
+        } else if let Some(job) = id("added") {
             Some(Self::Added(job))
         } else if let Some(job) = id("queued") {
             Some(Self::AlreadyQueued(job))
@@ -211,6 +224,28 @@ fn notice_view(notice: Notice) -> Markup {
             None,
         ),
         Notice::DeletedBook(false) => ("tone-warn", "There was no book to delete.", None),
+        Notice::SourceChanged {
+            job,
+            wattpad,
+            changed: true,
+        } => (
+            "tone-ok",
+            if wattpad {
+                "Now downloading from Wattpad. The next download replaces the book from scratch, at the same path."
+            } else {
+                "Back to downloading from AO3. The next download replaces the book from scratch, at the same path."
+            },
+            Some(job),
+        ),
+        Notice::SourceChanged {
+            job,
+            changed: false,
+            ..
+        } => (
+            "tone-ok",
+            "It already downloads from there: a download is queued.",
+            Some(job),
+        ),
         Notice::Bulk { .. } | Notice::DeletedSeries { .. } => ("tone-ok", "", None),
     };
     html! {
@@ -952,6 +987,22 @@ mod tests {
         assert_eq!(
             Notice::from_query(&pairs("forced=6")),
             Some(Notice::ForceRetried(JobId::new(6)))
+        );
+        assert_eq!(
+            Notice::from_query(&pairs("source=7&wattpad=1&changed=1")),
+            Some(Notice::SourceChanged {
+                job: JobId::new(7),
+                wattpad: true,
+                changed: true
+            })
+        );
+        assert_eq!(
+            Notice::from_query(&pairs("source=7&wattpad=0&changed=0")),
+            Some(Notice::SourceChanged {
+                job: JobId::new(7),
+                wattpad: false,
+                changed: false
+            })
         );
         assert_eq!(
             Notice::from_query(&pairs("cancelled=5")),

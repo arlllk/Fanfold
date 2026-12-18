@@ -177,6 +177,23 @@ backfill = "7d"                             # first start only: how far back to 
   Fanfold runs (the server's public name must resolve to it, with a valid certificate).
 - If another tool reads the same mailbox, both will download; point one at a different mailbox.
 
+**A work deleted from AO3, from a copy on Wattpad.** If a work in your library disappears from
+AO3 and its author reposted it on Wattpad, open the book's page, expand **Download from another
+site…** under *Downloads from*, and paste the story's Wattpad link
+(`https://www.wattpad.com/story/123-…`, the story's page, not a chapter's). Fanfold queues a
+download from Wattpad and from then on checks Wattpad for updates instead of AO3.
+
+- The book stays where it was, under the same path, so your reader keeps it. The first
+  Wattpad download replaces the AO3 book from scratch (the two sites' chapters never mix);
+  later ones update it.
+- The work keeps what AO3 said about it: title, creators, summary, rating, tags and series.
+  Wattpad supplies the chapters, the status and the last update date (and the word count,
+  when FanFicFare reports one).
+- **Back to AO3** on the same page (or pasting the work's own AO3 link) switches back, again
+  replacing the book from scratch.
+- Wattpad is fetched over plain HTTP even with fanfold-browser configured: its story API needs
+  no browser and no login.
+
 ## The library and its history
 
 **Layout.** A work in a series you follow (added by link, or seen in a series email) goes under

@@ -552,11 +552,18 @@ async fn book_inner(
         .work_state(work)
         .await
         .map_err(|e| internal(&e))?;
+    let source = deps
+        .catalog
+        .source(work)
+        .await
+        .map_err(|e| internal(&e))?
+        .map_or_default(|r| r.source);
     let model = library::BookModel {
         now: deps.clock.now(),
         site: deps.site.site_status(),
         entry,
         state,
+        source,
         moon_reader: deps.moon_reader,
     };
     let notice = Notice::from_query(&query_pairs(query));
@@ -683,6 +690,36 @@ async fn delete_work(
             Redirect::to(&back_to(&pairs, &query).1).into_response()
         }
         Err(e) => problem_response(&headers, ProblemDetails::from(&e)),
+    }
+}
+
+/// Point a work at another source (a Wattpad copy, or its own AO3 page) and queue a
+/// download from there.
+async fn change_source(
+    State(deps): State<Deps>,
+    headers: HeaderMap,
+    Path(raw): Path<String>,
+    body: Bytes,
+) -> Response {
+    let Some(work) = parse_ao3_id(&raw).and_then(WorkId::new) else {
+        return problem_response(&headers, invalid_id("work"));
+    };
+    let pairs = forms::pairs(&body);
+    let url = forms::first(&pairs, "url").unwrap_or_default();
+    match deps.library.change_source(work, url).await {
+        Ok(done) => Redirect::to(&format!(
+            "/library/{work}?source={}&wattpad={}&changed={}",
+            done.job,
+            u8::from(!done.source.is_ao3()),
+            u8::from(done.changed)
+        ))
+        .into_response(),
+        Err(e) => {
+            if let fanfold_app::library::SourceError::Repo(err) = &e {
+                tracing::error!(error = %err, "changing a work's source failed");
+            }
+            problem_response(&headers, ProblemDetails::from(&e))
+        }
     }
 }
 
@@ -914,6 +951,7 @@ pub fn ui_router(deps: Deps) -> Router {
         .route("/jobs/{id}/force-retry", post(force_retry_job))
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/works/{id}/delete", post(delete_work))
+        .route("/works/{id}/source", post(change_source))
         .route("/series/{id}/delete", post(delete_series))
         .route("/events", get(events))
         .route("/static/{*path}", get(asset))

@@ -23,6 +23,7 @@ use fanfold_domain::{
         WorkFacts, WorkMetadata, WorkStats,
     },
     retry::RetryPolicy,
+    source::{Source, SourceRecord, WattpadStoryId},
     work::{SeriesId, WorkId},
 };
 
@@ -1064,6 +1065,31 @@ where
     assert_eq!(titles[&work(1)], "Newer");
     assert_eq!(titles[&work(2)], "Other");
     assert!(catalog.titles(&[]).await.unwrap().is_empty());
+
+    // A work's source: absent until set, replaced by the next one, kept per work, and kept
+    // when the book goes (it belongs to the work, not to the file).
+    let sources = make().await;
+    assert_eq!(sources.source(work(1)).await.unwrap(), None);
+    let wattpad = SourceRecord {
+        source: Source::Wattpad(WattpadStoryId::new(i64::MAX as u64).unwrap()),
+        changed_at: t(3),
+    };
+    sources.set_source(work(1), &wattpad).await.unwrap();
+    assert_eq!(sources.source(work(1)).await.unwrap(), Some(wattpad));
+    assert_eq!(sources.source(work(2)).await.unwrap(), None);
+    let back = SourceRecord {
+        source: Source::Ao3,
+        changed_at: t(4),
+    };
+    sources.set_source(work(1), &back).await.unwrap();
+    assert_eq!(sources.source(work(1)).await.unwrap(), Some(back));
+    sources.upsert(&record).await.unwrap();
+    assert!(sources.remove(work(1)).await.unwrap());
+    assert_eq!(
+        sources.source(work(1)).await.unwrap(),
+        Some(back),
+        "removing the book keeps the work's source"
+    );
 }
 
 /// Run the [`CursorStore`] contract against fresh instances from `make`.
