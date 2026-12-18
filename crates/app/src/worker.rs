@@ -473,11 +473,8 @@ impl Worker {
             message: format!("{e}; the work downloads from {}", source.url()),
             log: String::new(),
         })?;
-        if !source.is_ao3() {
-            let url = source.url();
-            let line = format!("downloading from {}: {url}", source.name());
-            self.log(job, LogLevel::Info, line).await;
-        }
+        let line = format!("downloading from {}: {}", source.name(), source.url());
+        self.log(job, LogLevel::Info, line).await;
         let other_site = record
             .zip(stored)
             .is_some_and(|(changed, book)| changed.predates(book.updated_at));
@@ -757,13 +754,19 @@ impl Worker {
         self.ports.jobs.save(job).await?;
         self.stats
             .record_failure(err.kind, resolution == Resolution::GaveUp, took);
-        let line = match resolution {
+        match resolution {
             Resolution::Retrying { at } => {
-                format!("failed ({}): {}; retrying at {at}", err.kind, err.message)
+                let line = format!("failed ({}): {}; retrying at {at}", err.kind, err.message);
+                // A failure that will be retried is a warning in the process log; giving up
+                // is the error.
+                tracing::warn!(job = %job.id, target = %job.target, "{line}");
+                self.store_log(job, LogLevel::Error, line).await;
             }
-            Resolution::GaveUp => format!("failed ({}): {}; giving up", err.kind, err.message),
-        };
-        self.log(job, LogLevel::Error, line).await;
+            Resolution::GaveUp => {
+                let line = format!("failed ({}): {}; giving up", err.kind, err.message);
+                self.log(job, LogLevel::Error, line).await;
+            }
+        }
         if let (BreakerEvent::Tripped, Some(site)) = (event, site) {
             self.stats.record_breaker_trip();
             self.announce_degraded(site, err.kind, &err.message, now)
@@ -811,8 +814,20 @@ impl Worker {
         }
     }
 
-    /// Job logs are diagnostics: failing to write one must never fail the job.
+    /// A line in the job's log, and in the process log (what `kubectl logs` shows), at the
+    /// same level. Job logs are diagnostics: failing to write one must never fail the job.
     async fn log(&self, job: &Job, level: LogLevel, message: String) {
+        let (id, target) = (job.id, job.target);
+        match level {
+            LogLevel::Info => tracing::info!(job = %id, %target, "{message}"),
+            LogLevel::Warn => tracing::warn!(job = %id, %target, "{message}"),
+            LogLevel::Error => tracing::error!(job = %id, %target, "{message}"),
+        }
+        self.store_log(job, level, message).await;
+    }
+
+    /// A line in the job's log only.
+    async fn store_log(&self, job: &Job, level: LogLevel, message: String) {
         let entry = LogEntry {
             at: self.ports.clock.now(),
             attempt: job.attempt,
@@ -830,7 +845,9 @@ impl Worker {
             return;
         }
         let clipped: String = output.chars().take(MAX_LOG_CHARS).collect();
-        self.log(job, level, clipped).await;
+        // The downloader's own output is long: the process log has it only at debug.
+        tracing::debug!(job = %job.id, target = %job.target, output = %clipped, "downloader output");
+        self.store_log(job, level, clipped).await;
     }
 
     async fn announce_degraded(
@@ -849,6 +866,13 @@ impl Worker {
             Some(BreakerState::Open { until, .. }) => until,
             _ => now,
         };
+        tracing::error!(
+            site = site.key(),
+            %kind,
+            %retry_at,
+            "{} looks unhealthy: its downloads are paused until {retry_at}; last error: {message}",
+            site.name()
+        );
         let waiting = self
             .ports
             .jobs
@@ -872,6 +896,11 @@ impl Worker {
             .breakers()
             .get_mut(&site)
             .and_then(|b| b.down_since.take());
+        tracing::info!(
+            site = site.key(),
+            "{} is responding again: its downloads resume",
+            site.name()
+        );
         self.announce(&NotifyEvent::SiteRecovered {
             site,
             down_since,

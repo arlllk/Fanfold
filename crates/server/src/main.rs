@@ -26,7 +26,10 @@ use tracing_subscriber::EnvFilter;
 
 fn init_logging() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    // Colours only for a person at a terminal: in a pod they are escape codes in the log.
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()));
     if std::env::var("FANFOLD_LOG_FORMAT").is_ok_and(|f| f == "json") {
         builder.json().init();
     } else {
@@ -97,7 +100,15 @@ async fn run() -> Result<(), StartupError> {
                 .recover()
                 .await
                 .map_err(|e| StartupError::Io(e.to_string()))?;
-            tracing::info!(concurrency = config.worker.concurrency, "worker started");
+            tracing::info!(
+                version = option_env!("FANFOLD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+                sites = %config.site_set().names(),
+                browser = config.downloader.browser.is_some(),
+                mail = config.mail.is_some(),
+                discord = config.discord.is_some(),
+                concurrency = config.worker.concurrency,
+                "fanfold started"
+            );
 
             let (stop, stopped) = watch::channel(false);
             let events = PgEvents::start(store.pool().clone(), stopped.clone()).await?;
