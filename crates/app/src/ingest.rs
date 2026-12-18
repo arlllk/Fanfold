@@ -151,7 +151,10 @@ impl Ingestor {
         }
         for ao3 in ids {
             let now = self.clock.now();
-            let work = self.links.work_for_or_create(Source::Ao3(ao3), now).await?;
+            let work = self
+                .links
+                .work_for_or_create(&Source::from_ao3(ao3), now)
+                .await?;
             match self
                 .jobs
                 .enqueue(Target::Work(work), JobSource::Mail, now)

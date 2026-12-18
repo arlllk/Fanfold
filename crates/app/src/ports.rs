@@ -262,13 +262,16 @@ pub trait BookCatalog: Send + Sync {
 #[async_trait]
 pub trait WorkLinks: Send + Sync {
     /// The work `source` belongs to, if any.
-    async fn work_for(&self, source: Source) -> Result<Option<WorkId>, RepoError>;
+    async fn work_for(&self, source: &Source) -> Result<Option<WorkId>, RepoError>;
     /// The work `source` belongs to, created and linked to it if there is none.
-    async fn work_for_or_create(&self, source: Source, now: Timestamp)
-    -> Result<WorkId, RepoError>;
+    async fn work_for_or_create(
+        &self,
+        source: &Source,
+        now: Timestamp,
+    ) -> Result<WorkId, RepoError>;
     /// Link `source` to `work` too (nothing if it already is). [`RepoError::Conflict`] if it
     /// belongs to another work.
-    async fn link(&self, work: WorkId, source: Source, now: Timestamp) -> Result<(), RepoError>;
+    async fn link(&self, work: WorkId, source: &Source, now: Timestamp) -> Result<(), RepoError>;
     /// Every source of the work, in the order they were linked.
     async fn sources(&self, work: WorkId) -> Result<Vec<Source>, RepoError>;
     /// The source chosen to download the work from, if one ever was (else it is downloaded

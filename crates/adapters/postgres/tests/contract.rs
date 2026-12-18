@@ -243,7 +243,8 @@ async fn migration_0006_upgrades_an_existing_database() {
 async fn migration_0011_links_existing_works() {
     use fanfold_app::ports::WorkLinks;
     use fanfold_domain::{
-        source::{Source, WattpadStoryId},
+        site::SiteRef,
+        source::Source,
         work::{Ao3WorkId, FIRST_ALLOCATED, WorkId},
     };
 
@@ -287,26 +288,30 @@ async fn migration_0011_links_existing_works() {
     let store = PgStore::from_pool(pool);
     store.migrate().await.unwrap();
     let work = |n| WorkId::new(n).unwrap();
-    let ao3 = |n| Source::Ao3(Ao3WorkId::new(n).unwrap());
-    let copy = Source::Wattpad(WattpadStoryId::new(77).unwrap());
+    let ao3 = |n| Source::from_ao3(Ao3WorkId::new(n).unwrap());
+    let wattpad = |n: u64| Source::new(SiteRef::WATTPAD, &n.to_string()).unwrap();
+    let copy = wattpad(77);
     for n in 1..=4 {
         assert_eq!(
-            store.work_for(ao3(n)).await.unwrap(),
+            store.work_for(&ao3(n)).await.unwrap(),
             Some(work(n)),
             "work {n}"
         );
     }
     assert_eq!(
-        store.work_for(ao3(9)).await.unwrap(),
+        store.work_for(&ao3(9)).await.unwrap(),
         None,
         "a series is no work"
     );
-    assert_eq!(store.sources(work(2)).await.unwrap(), vec![ao3(2), copy]);
+    assert_eq!(
+        store.sources(work(2)).await.unwrap(),
+        vec![ao3(2), copy.clone()]
+    );
     assert_eq!(
         store.preferred(work(2)).await.unwrap().map(|r| r.source),
-        Some(copy)
+        Some(copy.clone())
     );
-    assert_eq!(store.work_for(copy).await.unwrap(), Some(work(2)));
+    assert_eq!(store.work_for(&copy).await.unwrap(), Some(work(2)));
     assert_eq!(
         store.preferred(work(4)).await.unwrap(),
         None,
@@ -319,10 +324,35 @@ async fn migration_0011_links_existing_works() {
     );
     let fresh = store
         .work_for_or_create(
-            Source::Wattpad(WattpadStoryId::new(5).unwrap()),
+            &wattpad(5),
             fanfold_domain::timestamp::from_millis(1).unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(fresh.get(), FIRST_ALLOCATED);
+}
+
+/// Every site Fanfold knows has its row in `sites`, which links refer to: a site added to
+/// `domain::site::SITES` needs a migration inserting it.
+#[tokio::test]
+#[ignore = "needs PostgreSQL (TEST_DATABASE_URL)"]
+async fn every_known_site_is_in_the_sites_table() {
+    let store = fresh_store().await;
+    let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM sites ORDER BY key")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    for site in fanfold_domain::site::SITES {
+        assert!(
+            keys.iter().any(|k| k == site.key()),
+            "{site:?} is missing from the sites table: add a migration inserting it"
+        );
+    }
+    // A link to a site the table does not have is refused by the database itself.
+    let refused = sqlx::query(
+        "INSERT INTO work_links (site, site_id, work_id, added_at_ms) VALUES ('nowhere', '1', 1, 0)",
+    )
+    .execute(store.pool())
+    .await;
+    assert!(refused.is_err());
 }

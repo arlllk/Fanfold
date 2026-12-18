@@ -6,7 +6,10 @@
 //! runtime editing: change the file and roll the pod. Secrets are references, see
 //! [`crate::secrets`].
 
-use std::{path::PathBuf, str::FromStr, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, str::FromStr, time::Duration};
+
+use fanfold_adapter_fanficfare::sites::profile;
+use fanfold_domain::site::{SITES, SiteRef, SiteSet};
 
 use fanfold_adapter_web::views::library::MoonReaderButton;
 use secrecy::SecretString;
@@ -300,6 +303,24 @@ pub struct DiscordConfig {
     pub ui_url: Option<String>,
 }
 
+/// `[sites.<key>]`: one site downloads may come from (`domain::site::SITES`). Every known
+/// site is on unless a table turns it off.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteConfig {
+    /// Download from the site (links to it are refused when off).
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+    /// More FanFicFare settings for the site, ini lines added to its section after the
+    /// built-in ones (`fanficfare::sites::PROFILES`).
+    #[serde(default)]
+    pub fanficfare: String,
+}
+
+const fn enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -320,6 +341,9 @@ pub struct Config {
     pub web: WebConfig,
     pub mail: Option<MailConfig>,
     pub discord: Option<DiscordConfig>,
+    /// Per-site settings, by site key.
+    #[serde(default)]
+    pub sites: BTreeMap<String, SiteConfig>,
 }
 
 // ---------------------------------------------------------------------- errors
@@ -534,11 +558,71 @@ impl Config {
                 "mail.allowed_senders must not contain empty entries",
             );
         }
+        self.validate_sites(&mut problems);
         if problems.is_empty() {
             Ok(())
         } else {
             Err(ConfigError::Invalid(problems))
         }
+    }
+
+    fn validate_sites(&self, problems: &mut Vec<String>) {
+        for (key, site) in &self.sites {
+            let Some(known) = SiteRef::from_key(key) else {
+                problems.push(format!(
+                    "sites.{key}: no such site (known: {})",
+                    SITES.iter().map(|s| s.key()).collect::<Vec<_>>().join(", ")
+                ));
+                continue;
+            };
+            if site.fanficfare.trim().is_empty() {
+                continue;
+            }
+            if profile(known).ini_section.is_empty() {
+                problems.push(format!(
+                    "sites.{key}.fanficfare: FanFicFare settings need the site's section in its profile"
+                ));
+            }
+            if site
+                .fanficfare
+                .lines()
+                .any(|l| l.trim_start().starts_with('[') || l.chars().any(char::is_control))
+            {
+                problems.push(format!(
+                    "sites.{key}.fanficfare must hold settings only, no [section] lines"
+                ));
+            }
+        }
+    }
+
+    /// The sites downloads may come from.
+    #[must_use]
+    pub fn site_set(&self) -> SiteSet {
+        let on: Vec<SiteRef> = SITES
+            .iter()
+            .copied()
+            .filter(|s| self.sites.get(s.key()).is_none_or(|c| c.enabled))
+            .collect();
+        SiteSet::only(&on)
+    }
+
+    /// FanFicFare's settings for each site: its profile's, then the configuration's.
+    #[must_use]
+    pub fn site_inis(&self) -> Vec<crate::ini::SiteIni> {
+        SITES
+            .iter()
+            .map(|site| {
+                let p = profile(*site);
+                let extra = self
+                    .sites
+                    .get(site.key())
+                    .map_or("", |c| c.fanficfare.as_str());
+                crate::ini::SiteIni {
+                    section: p.ini_section,
+                    lines: format!("{}\n{extra}", p.ini),
+                }
+            })
+            .collect()
     }
 
     /// Fetch every referenced secret, reporting all failures at once.
@@ -657,6 +741,53 @@ password = { env = "AO3_PASSWORD" }
                 .unwrap()
                 .discord_webhook
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn every_site_is_on_unless_turned_off() {
+        assert_eq!(parse(MINIMAL).unwrap().site_set(), SiteSet::all());
+        let off = parse(&format!(
+            "{MINIMAL}\n[sites.wattpad]\nenabled = false\n\n[sites.ao3]\nfanficfare = \"slow_down_sleep_time:2\"\n"
+        ))
+        .unwrap();
+        assert_eq!(off.site_set(), SiteSet::only(&[SiteRef::AO3]));
+        let inis = off.site_inis();
+        let ao3 = inis
+            .iter()
+            .find(|i| i.section == "archiveofourown.org")
+            .unwrap();
+        assert!(ao3.lines.contains("slow_down_sleep_time:2"), "{ao3:?}");
+        let wattpad = inis
+            .iter()
+            .find(|i| i.section == "www.wattpad.com")
+            .unwrap();
+        assert!(
+            wattpad.lines.contains("is_adult:true"),
+            "built in: {wattpad:?}"
+        );
+    }
+
+    #[test]
+    fn site_settings_name_known_sites_and_hold_settings_only() {
+        let problems = invalid(&format!(
+            "{MINIMAL}\n[sites.nowhere]\nenabled = false\n\n[sites.wattpad]\nfanficfare = \"is_adult:true\\n[evil]\\nx:1\"\n"
+        ));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with("sites.nowhere: no such site (known: ao3, wattpad)")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(
+                |p| p == "sites.wattpad.fanficfare must hold settings only, no [section] lines"
+            ),
+            "{problems:?}"
+        );
+        assert!(
+            parse(&format!("{MINIMAL}\n[sites.ao3]\nturned = \"on\"\n")).is_err(),
+            "unknown keys are refused"
         );
     }
 

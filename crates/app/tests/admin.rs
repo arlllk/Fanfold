@@ -18,7 +18,8 @@ use fanfold_domain::{
     failure::FailureKind,
     job::{JobId, JobState, Target},
     retry::RetryPolicy,
-    work::{UrlError, WorkId},
+    source::SourceUrlError,
+    work::WorkId,
 };
 use fanfold_testkit::memory::{FakeClock, InMemoryJobs};
 
@@ -130,13 +131,17 @@ async fn a_series_link_queues_one_series_job_once() {
 async fn bad_links_are_rejected_with_the_reason() {
     let rig = rig();
     for (input, reason) in [
-        ("https://example.com/works/1", UrlError::Host),
+        ("https://example.com/works/1", SourceUrlError::Host),
         (
             "https://archiveofourown.org/users/someone",
-            UrlError::NotAWork,
+            SourceUrlError::Page(fanfold_domain::site::ao3::NOT_A_WORK),
         ),
-        ("not a link", UrlError::Malformed),
-        ("", UrlError::Malformed),
+        (
+            "https://www.wattpad.com/1-a-chapter",
+            SourceUrlError::Page(fanfold_domain::site::wattpad::CHAPTER_LINK),
+        ),
+        ("not a link", SourceUrlError::Malformed),
+        ("", SourceUrlError::Malformed),
     ] {
         assert_eq!(
             rig.admin.add_url(input).await.unwrap_err(),

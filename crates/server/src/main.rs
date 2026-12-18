@@ -76,7 +76,7 @@ async fn run() -> Result<(), StartupError> {
             let target = match link {
                 Ao3Link::Work(ao3) => Target::Work(
                     store
-                        .work_for_or_create(fanfold_domain::source::Source::Ao3(ao3), now)
+                        .work_for_or_create(&fanfold_domain::source::Source::from_ao3(ao3), now)
                         .await?,
                 ),
                 Ao3Link::Series(series) => Target::Series(series),

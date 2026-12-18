@@ -83,24 +83,54 @@ pub fn render_login_on_demand_ini(
 ///   (Fanfold adds the EPUB 3 form, and every series, afterwards).
 /// * No update log page: nothing may follow the story, or each update moves the reader's
 ///   place (Fanfold also takes it out of books that have one).
-/// * Wattpad, where a work deleted from AO3 can be downloaded from: its mature stories are
-///   downloaded as AO3's adult works are (no login; Wattpad's story API needs none).
+///
+/// Each site's own settings follow ([`SiteIni`]).
 const BOOK_SETTINGS: &str = "\
 extra_titlepage_entries:collectionsHTML,kudos,hits,bookmarks,comments
+";
 
+const EPUB_SETTINGS: &str = "
 [epub]
 epub_version:3.0
 calibre_series_meta:true
 include_logpage:false
-
-[www.wattpad.com]
-is_adult:true
 ";
 
-/// `ini` (one of the renderings above) followed by [`BOOK_SETTINGS`].
+/// The section the renderings above open, which the first settings belong to.
+const AO3_SECTION: &str = "archiveofourown.org";
+
+/// FanFicFare settings for one site: its profile's, then the configuration's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteIni {
+    /// FanFicFare's section for the site (its domain).
+    pub section: &'static str,
+    /// Ini lines.
+    pub lines: String,
+}
+
+/// `ini` (one of the renderings above) followed by [`BOOK_SETTINGS`] and each site's
+/// settings, in its own section (AO3's in the one `ini` opened).
 #[must_use]
-pub fn with_book_settings(ini: &SecretString) -> SecretString {
-    SecretString::from(format!("{}{BOOK_SETTINGS}", ini.expose_secret()))
+pub fn with_book_settings(ini: &SecretString, sites: &[SiteIni]) -> SecretString {
+    let mut out = format!("{}{BOOK_SETTINGS}", ini.expose_secret());
+    let lines = |out: &mut String, text: &str| {
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let _ = writeln!(out, "{line}");
+        }
+    };
+    for site in sites.iter().filter(|s| s.section == AO3_SECTION) {
+        lines(&mut out, &site.lines);
+    }
+    out.push_str(EPUB_SETTINGS);
+    for site in sites
+        .iter()
+        .filter(|s| s.section != AO3_SECTION && !s.section.is_empty())
+        .filter(|s| s.lines.lines().any(|l| !l.trim().is_empty()))
+    {
+        let _ = writeln!(out, "\n[{}]", site.section);
+        lines(&mut out, &site.lines);
+    }
+    SecretString::from(out)
 }
 
 /// Write `content` readable by the owner only, replacing any previous file.
@@ -225,8 +255,40 @@ mod tests {
     }
 
     #[test]
+    fn each_site_gets_its_settings_in_its_own_section() {
+        let ini = with_book_settings(
+            &render_personal_ini(None).unwrap(),
+            &[
+                SiteIni {
+                    section: "archiveofourown.org",
+                    lines: "  slow_down_sleep_time:2\n".into(),
+                },
+                SiteIni {
+                    section: "www.wattpad.com",
+                    lines: "is_adult:true\n\n".into(),
+                },
+                SiteIni {
+                    section: "www.example.org",
+                    lines: " \n".into(),
+                },
+            ],
+        );
+        let text = ini.expose_secret();
+        let ao3 = text.split("\n[epub]\n").next().unwrap();
+        assert!(ao3.ends_with("slow_down_sleep_time:2\n"), "{text}");
+        assert!(
+            text.ends_with("\n[www.wattpad.com]\nis_adult:true\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("example.org"),
+            "no settings, no section: {text}"
+        );
+    }
+
+    #[test]
     fn book_settings_follow_the_site_section() {
-        let ini = with_book_settings(&render_personal_ini(None).unwrap());
+        let ini = with_book_settings(&render_personal_ini(None).unwrap(), &[]);
         let text = ini.expose_secret();
         assert!(text.starts_with("[archiveofourown.org]\nis_adult:true\n"));
         let site = text.split("\n[epub]\n").next().unwrap();

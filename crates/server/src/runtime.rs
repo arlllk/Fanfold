@@ -128,7 +128,7 @@ fn write_fanficfare_settings(
     } else {
         render_personal_ini(credentials)?
     };
-    let ini = with_book_settings(&ini);
+    let ini = with_book_settings(&ini, &config.site_inis());
     write_private(&config.downloader.personal_ini, &ini).map_err(|e| {
         StartupError::Io(format!(
             "cannot write {}: {e}",
@@ -208,7 +208,8 @@ pub fn build_worker_with(
                 max_open_for: config.breaker.max_open_for.0,
             },
         },
-    ))
+    )
+    .with_sites(config.site_set()))
 }
 
 /// Sleep for `duration`, or return `true` early if shutdown is requested.
@@ -434,19 +435,25 @@ pub async fn start_web(
             Arc::<PgStore>::clone(store),
             Arc::new(fanfold_adapter_search::TantivyIndexer),
         )),
-        admin: Arc::new(JobAdmin::new(
-            Arc::<PgStore>::clone(store),
-            Arc::<PgStore>::clone(store),
-            Arc::clone(&clock),
-        )),
-        library: Arc::new(fanfold_app::library::LibraryAdmin::new(
-            Arc::<PgStore>::clone(store),
-            Arc::<PgStore>::clone(store),
-            Arc::<PgStore>::clone(store),
-            Arc::new(FsLibrary::new(config.library.path.clone())),
-            Arc::<PgStore>::clone(store),
-            Arc::clone(&clock),
-        )),
+        admin: Arc::new(
+            JobAdmin::new(
+                Arc::<PgStore>::clone(store),
+                Arc::<PgStore>::clone(store),
+                Arc::clone(&clock),
+            )
+            .with_sites(config.site_set()),
+        ),
+        library: Arc::new(
+            fanfold_app::library::LibraryAdmin::new(
+                Arc::<PgStore>::clone(store),
+                Arc::<PgStore>::clone(store),
+                Arc::<PgStore>::clone(store),
+                Arc::new(FsLibrary::new(config.library.path.clone())),
+                Arc::<PgStore>::clone(store),
+                Arc::clone(&clock),
+            )
+            .with_sites(config.site_set()),
+        ),
         events,
         site: Arc::<Worker>::clone(worker),
         clock,
@@ -561,7 +568,7 @@ mod tests {
         let ao3 = Ao3WorkId::new(work).unwrap();
         let work = rig
             .jobs
-            .work_for_or_create(Source::Ao3(ao3), SystemClock.now_for_tests())
+            .work_for_or_create(&Source::from_ao3(ao3), SystemClock.now_for_tests())
             .await
             .unwrap();
         rig.jobs

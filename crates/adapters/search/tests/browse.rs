@@ -92,7 +92,7 @@ async fn library(store: &InMemoryJobs) {
     for n in 1..=4 {
         // Each book's work came from its AO3 link.
         store
-            .work_for_or_create(Source::Ao3(Ao3WorkId::new(n).unwrap()), t(0))
+            .work_for_or_create(&Source::from_ao3(Ao3WorkId::new(n).unwrap()), t(0))
             .await
             .unwrap();
         store

@@ -11,6 +11,7 @@ use fanfold_app::{
 use fanfold_domain::{
     Timestamp,
     job::{Job, JobId, JobSource, JobState, Target},
+    site::{SITES, SiteRef},
 };
 use maud::{DOCTYPE, Markup, html};
 
@@ -108,11 +109,12 @@ pub enum Notice {
         deleted: u32,
         kept: u32,
     },
-    /// A work was pointed at a source (`wattpad`, else AO3); `changed: false` when it already
-    /// downloaded from there. `job` is the download that fetches it.
+    /// A work was pointed at a page on `site` (by its place in `SITES`, a number);
+    /// `changed: false` when it already downloaded from there. `job` is the download that
+    /// fetches it.
     SourceChanged {
         job: JobId,
-        wattpad: bool,
+        site: Option<SiteRef>,
         changed: bool,
     },
 }
@@ -134,7 +136,9 @@ impl Notice {
         if let Some(job) = id("source") {
             Some(Self::SourceChanged {
                 job,
-                wattpad: num("wattpad") == Some(1),
+                site: num("site")
+                    .and_then(|i| SITES.get(usize::try_from(i).ok()?))
+                    .copied(),
                 changed: num("changed") != Some(0),
             })
         } else if let Some(job) = id("added") {
@@ -206,6 +210,7 @@ fn bar(site: SiteStatus, now: Timestamp, extra: Option<Markup>) -> Markup {
 }
 
 fn notice_view(notice: Notice) -> Markup {
+    let changed_to;
     let (tone, text, job) = match notice {
         Notice::Added(id) => ("tone-ok", "Added to the queue.", Some(id)),
         Notice::AlreadyQueued(id) => (
@@ -228,17 +233,15 @@ fn notice_view(notice: Notice) -> Markup {
         Notice::DeletedBook(false) => ("tone-warn", "There was no book to delete.", None),
         Notice::SourceChanged {
             job,
-            wattpad,
+            site,
             changed: true,
-        } => (
-            "tone-ok",
-            if wattpad {
-                "Now downloading from Wattpad. The next download replaces the book from scratch, at the same path."
-            } else {
-                "Back to downloading from AO3. The next download replaces the book from scratch, at the same path."
-            },
-            Some(job),
-        ),
+        } => {
+            changed_to = format!(
+                "Now downloading from {}. The next download replaces the book from scratch, at the same path.",
+                site.map_or("the new link", SiteRef::name)
+            );
+            ("tone-ok", changed_to.as_str(), Some(job))
+        }
         Notice::SourceChanged {
             job,
             changed: false,
@@ -520,6 +523,7 @@ pub fn add_form() -> Markup {
         section class="add w-full sm:max-w-xl" {
             form method="post" action="/jobs" class="flex flex-col gap-1.5" {
                 label for="url" class="eyebrow" { "Add a work or a series" }
+                p class="text-xs text-muted" { "A work on " (fanfold_domain::site::SiteSet::all().names_or()) ", or an AO3 series." }
                 div class="field-row flex gap-2" {
                     input id="url" name="url" type="url" required inputmode="url" autocomplete="off"
                           autocapitalize="off" spellcheck="false" class="field font-mono text-sm"
@@ -993,18 +997,18 @@ mod tests {
             Some(Notice::ForceRetried(JobId::new(6)))
         );
         assert_eq!(
-            Notice::from_query(&pairs("source=7&wattpad=1&changed=1")),
+            Notice::from_query(&pairs("source=7&site=1&changed=1")),
             Some(Notice::SourceChanged {
                 job: JobId::new(7),
-                wattpad: true,
+                site: Some(SiteRef::WATTPAD),
                 changed: true
             })
         );
         assert_eq!(
-            Notice::from_query(&pairs("source=7&wattpad=0&changed=0")),
+            Notice::from_query(&pairs("source=7&site=99&changed=0")),
             Some(Notice::SourceChanged {
                 job: JobId::new(7),
-                wattpad: false,
+                site: None,
                 changed: false
             })
         );

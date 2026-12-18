@@ -40,7 +40,10 @@ use sqlx::{
 /// The library's work for AO3 work `n`, as adding its link makes it.
 async fn linked(store: &PgStore, n: u64) -> WorkId {
     store
-        .work_for_or_create(Source::Ao3(Ao3WorkId::new(n).unwrap()), SystemClock.now())
+        .work_for_or_create(
+            &Source::from_ao3(Ao3WorkId::new(n).unwrap()),
+            SystemClock.now(),
+        )
         .await
         .unwrap()
 }

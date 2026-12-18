@@ -182,7 +182,10 @@ impl Rig {
     /// The library's work for AO3 work `n`, as adding its link makes it.
     async fn linked(&self, n: u64) -> WorkId {
         self.jobs
-            .work_for_or_create(Source::Ao3(Ao3WorkId::new(n).unwrap()), self.clock.now())
+            .work_for_or_create(
+                &Source::from_ao3(Ao3WorkId::new(n).unwrap()),
+                self.clock.now(),
+            )
             .await
             .unwrap()
     }
@@ -878,8 +881,15 @@ async fn a_bad_link_explains_what_to_do() {
     )
     .await;
     assert_eq!(html.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(html.body.contains("Not an AO3 work URL"), "{}", html.body);
-    assert!(html.body.contains("link to an Archive of Our Own work"));
+    assert!(
+        html.body.contains("Not a link Fanfold can download"),
+        "{}",
+        html.body
+    );
+    assert!(
+        html.body
+            .contains("a link to a work on AO3 or Wattpad, or to an AO3 series")
+    );
 
     let json = send(
         &rig.ui,
@@ -1912,8 +1922,8 @@ async fn a_book_page_shows_everything_and_never_trusts_the_summary() {
         "120,000",
         "1,234",
         r#"href="https://archiveofourown.org/works/7""#,
-        r#"<form method="post" action="/jobs">"#,
-        r#"value="https://archiveofourown.org/works/7""#,
+        r#"<form method="post" action="/works/7/check">"#,
+        "Open on AO3",
         "Delete the book",
         "The Keeper and the Logbook [7].epub",
         r#"aria-current="page">Library"#,
@@ -1981,10 +1991,13 @@ async fn a_book_page_points_its_work_at_a_wattpad_copy_and_back() {
     let rig = rig();
     rig.observed(5, |_| {}).await;
     let page = get(&rig.ui, "/library/5").await.body;
-    assert!(page.contains("Downloads from"), "{page}");
+    assert!(page.contains("Downloads from here"), "{page}");
     assert!(page.contains(r#"action="/works/5/source""#));
     assert!(page.contains("https://archiveofourown.org/works/5"));
-    assert!(!page.contains("Back to AO3"), "already on AO3");
+    assert!(
+        !page.contains("Download from here"),
+        "only one link, already used"
+    );
 
     let reply = post(
         &rig.ui,
@@ -1996,12 +2009,14 @@ async fn a_book_page_points_its_work_at_a_wattpad_copy_and_back() {
     let job = rig.jobs.all_jobs().last().unwrap().id;
     assert_eq!(
         reply.location(),
-        format!("/library/5?source={job}&wattpad=1&changed=1")
+        format!("/library/5?source={job}&site=1&changed=1")
     );
     let after = get(&rig.ui, reply.location()).await.body;
     assert!(after.contains("Now downloading from Wattpad"), "{after}");
+    assert!(after.contains("Open on Wattpad"), "{after}");
+    // Both links listed; the AO3 one offers to download from there again.
     assert!(after.contains("https://www.wattpad.com/story/77"));
-    assert!(after.contains("Back to AO3"));
+    assert!(after.contains("Download from here"));
     assert!(after.contains(r#"name="url" value="https://archiveofourown.org/works/5""#));
 
     let back = post(
@@ -2012,7 +2027,7 @@ async fn a_book_page_points_its_work_at_a_wattpad_copy_and_back() {
     .await;
     assert_eq!(
         back.location(),
-        format!("/library/5?source={job}&wattpad=0&changed=1"),
+        format!("/library/5?source={job}&site=0&changed=1"),
         "the queued download is reused"
     );
 }
@@ -2052,4 +2067,48 @@ async fn a_chapter_link_is_refused_with_a_problem_that_says_what_to_paste() {
         post(&rig.ui, "/works/0/source", "").await.status,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn check_for_updates_queues_the_work_from_its_book_page() {
+    let rig = rig();
+    rig.observed(5, |_| {}).await;
+    let reply = post(&rig.ui, "/works/5/check", "").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    let job = rig.jobs.all_jobs().last().unwrap().id;
+    assert_eq!(reply.location(), format!("/library/5?added={job}"));
+    let again = post(&rig.ui, "/works/5/check", "").await;
+    assert_eq!(again.location(), format!("/library/5?queued={job}"));
+    let page = get(&rig.ui, again.location()).await.body;
+    assert!(page.contains("already queued or downloading"), "{page}");
+    assert_eq!(
+        post(&rig.ui, "/works/0/check", "").await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn a_wattpad_link_on_the_dashboard_adds_a_work_found_only_there() {
+    let rig = rig();
+    let reply = post(
+        &rig.ui,
+        "/jobs",
+        &form(&[("url", "https://www.wattpad.com/story/77-the-keeper")]),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    let jobs = rig.jobs.all_jobs();
+    let fanfold_domain::job::Target::Work(work) = jobs[0].target else {
+        panic!("{jobs:?}");
+    };
+    assert!(
+        work.get() >= fanfold_domain::work::FIRST_ALLOCATED,
+        "{work}"
+    );
+    assert_eq!(
+        rig.jobs.sources(work).await.unwrap(),
+        vec![Source::new(fanfold_domain::site::SiteRef::WATTPAD, "77").unwrap()]
+    );
+    let dashboard = get(&rig.ui, "/").await.body;
+    assert!(dashboard.contains("A work on AO3 or Wattpad, or an AO3 series."));
 }

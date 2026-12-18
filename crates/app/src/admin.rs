@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use fanfold_domain::{
     job::{Job, JobId, JobSource, Target, TransitionError},
-    source::Source,
-    work::{Ao3Link, UrlError, parse_ao3_link},
+    site::{SiteRef, SiteSet},
+    source::SourceUrlError,
+    work::{Ao3Link, WorkId, parse_ao3_link},
 };
 use thiserror::Error;
 
@@ -16,8 +17,9 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum AdminError {
+    /// Not a link to a work on a site downloads come from, nor to an AO3 series.
     #[error(transparent)]
-    InvalidUrl(#[from] UrlError),
+    InvalidUrl(#[from] SourceUrlError),
     #[error("job {0} not found")]
     NotFound(JobId),
     #[error(transparent)]
@@ -43,6 +45,7 @@ pub struct JobAdmin {
     jobs: Arc<dyn JobRepository>,
     links: Arc<dyn WorkLinks>,
     clock: Arc<dyn Clock>,
+    sites: SiteSet,
 }
 
 impl std::fmt::Debug for JobAdmin {
@@ -53,28 +56,56 @@ impl std::fmt::Debug for JobAdmin {
 
 impl JobAdmin {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         jobs: Arc<dyn JobRepository>,
         links: Arc<dyn WorkLinks>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        Self { jobs, links, clock }
+        Self {
+            jobs,
+            links,
+            clock,
+            sites: SiteSet::all(),
+        }
     }
 
-    /// Queue an AO3 work, or a series (which lists it and queues its works), by URL.
+    /// Accept links only to `sites` (all of them by default).
+    #[must_use]
+    pub fn with_sites(mut self, sites: SiteSet) -> Self {
+        self.sites = sites;
+        self
+    }
+
+    /// Queue a work by the link to its page on any site downloads come from (a work new to
+    /// the library is created), or an AO3 series (which lists it and queues its works).
     pub async fn add_url(&self, url: &str) -> Result<EnqueueOutcome, AdminError> {
         let now = self.clock.now();
-        let target = match parse_ao3_link(url)? {
-            Ao3Link::Work(ao3) => Target::Work(
-                self.links
-                    .work_for_or_create(Source::Ao3(ao3), now)
-                    .await
-                    .map_err(AdminError::Repo)?,
-            ),
-            Ao3Link::Series(series) => Target::Series(series),
+        let target = match parse_ao3_link(url) {
+            Ok(Ao3Link::Series(series)) if self.sites.allows(SiteRef::AO3) => {
+                Target::Series(series)
+            }
+            Ok(Ao3Link::Series(_)) => return Err(SourceUrlError::Disabled(SiteRef::AO3).into()),
+            _ => {
+                let source = self.sites.parse(url)?;
+                Target::Work(
+                    self.links
+                        .work_for_or_create(&source, now)
+                        .await
+                        .map_err(AdminError::Repo)?,
+                )
+            }
         };
         self.jobs
             .enqueue(target, JobSource::Manual, now)
+            .await
+            .map_err(AdminError::Repo)
+    }
+
+    /// Queue a download of a work in the library ("Check for updates"), from wherever it
+    /// downloads from.
+    pub async fn check_work(&self, work: WorkId) -> Result<EnqueueOutcome, AdminError> {
+        self.jobs
+            .enqueue(Target::Work(work), JobSource::Manual, self.clock.now())
             .await
             .map_err(AdminError::Repo)
     }

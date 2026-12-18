@@ -216,14 +216,15 @@ impl WorkMetadata {
         }
     }
 
-    /// This observation, made on a site other than AO3 (a copy of the work elsewhere), laid
-    /// over what AO3 last said: the other site tells what the story's text is now (its
-    /// chapters, length, status and last update), AO3's record keeps everything the copy
-    /// only knows worse or not at all (title, creators, summary, rating, tags, series). The
-    /// counters are dropped: another site's reads are not AO3's hits. A length of 0 is "not
-    /// known" (FanFicFare does not count Wattpad's words), so AO3's stands.
+    /// This observation, made on a copy of the work (on a site that does not keep the
+    /// record, see `Site::keeps_record`), laid over the work's record (`ao3`, what the
+    /// record site, AO3, last said): the copy tells what the story's text is now (its
+    /// chapters, length, status and last update), the record keeps everything the copy only
+    /// knows worse or not at all (title, creators, summary, rating, tags, series). The
+    /// counters are dropped: another site's reads are not the record's hits. A length of 0 is
+    /// "not known" (FanFicFare does not count Wattpad's words), so the record's stands.
     #[must_use]
-    pub fn over_ao3_record(self, ao3: &WorkState) -> Self {
+    pub fn over_record(self, ao3: &WorkState) -> Self {
         let observed = self.facts;
         Self {
             facts: WorkFacts {
@@ -454,7 +455,7 @@ mod tests {
             },
             raw: serde_json::json!({"site": "wattpad"}),
         };
-        let merged = copy.over_ao3_record(&ao3);
+        let merged = copy.over_record(&ao3);
         assert_eq!(
             merged.facts,
             WorkFacts {
@@ -477,7 +478,7 @@ mod tests {
         let mut uncounted = merged;
         uncounted.facts.words = 0;
         assert_eq!(
-            uncounted.over_ao3_record(&ao3).facts.words,
+            uncounted.over_record(&ao3).facts.words,
             120_000,
             "an unknown length keeps AO3's"
         );
