@@ -126,12 +126,12 @@ password = { file = "/run/secrets/x" } # a file (a trailing newline is ignored)
 | `[downloader]` | `python`, `timeout` (`10m`), `personal_ini` | The Python with FanFicFare installed, the longest one download may take, and where the generated FanFicFare settings are written. |
 | `[downloader.browser]` | `url`, `timeout` (`180s`) | Send every request, logins included, through fanfold-browser. See [Getting past Cloudflare](#getting-past-cloudflare). |
 | `[retry]` | `max_attempts` (5), `base` (`1m`), `cap` (`1h`) | A failing job is retried with a doubling delay (with `1m`/`1h`: 1, 2, 4, 8... minutes, then hourly), AO3 outages and rate limits included, so a struggling AO3 is asked ever more rarely. Only failures that are the work's own fault use up attempts; AO3 being down does not. |
-| `[breaker]` | `failure_threshold` (3), `open_for` (`2m`), `max_open_for` (`1h`) | After this many site-wide failures in a row, Fanfold pauses downloads and probes now and then. |
+| `[breaker]` | `failure_threshold` (3), `open_for` (`2m`), `max_open_for` (`1h`) | After this many site-wide failures in a row from one site, Fanfold pauses that site's downloads and probes it now and then. Each site has its own breaker: trouble on Wattpad does not hold up AO3. |
 | `[worker]` | `poll_interval` (`5s`), `concurrency` (1) | Keep concurrency at 1: AO3 rate-limits. |
 | `[web]` | `listen` (`0.0.0.0:8080`), `ops_listen` (`0.0.0.0:9090`), `page_size` (20), `moon_reader_button` (`"android"`) | The interface, and the health and metrics port. `moon_reader_button` is when book pages offer "Open in Moon+ Reader" (needs the [fanfold-moonbridge](https://github.com/arlllk/fanfold-moonbridge) Android app): `"android"`, `"always"` or `"never"`. |
 | `[mail]` | see [Adding works](#adding-works) | Optional. Queue works from AO3 emails. |
 | `[sites.<site>]` | `enabled` (`true`), `fanficfare` (`""`) | Per site works are downloaded from (`ao3`, `wattpad`): `enabled = false` refuses its links and stops its downloads; `fanficfare` adds FanFicFare settings (ini lines, no `[section]`) to the site's section. See [Sites](#sites). |
-| `[discord]` | `webhook`, `failures_webhook`, `ui_url` | Optional. Rich messages for new books, new chapters and followed series go to `webhook`; failures (gave up, AO3 unhealthy, AO3 back) only to `failures_webhook`, if set (a muted channel works well). `ui_url` links each message to its job. |
+| `[discord]` | `webhook`, `failures_webhook`, `ui_url` | Optional. Rich messages for new books, new chapters and followed series go to `webhook`; failures (gave up, a site unhealthy, a site back) only to `failures_webhook`, if set (a muted channel works well). `ui_url` links each message to its job. |
 
 Logs go to standard output. `RUST_LOG=debug` raises the detail and `FANFOLD_LOG_FORMAT=json`
 switches to JSON lines.
@@ -357,6 +357,7 @@ write:
 | `rating:e,m` | Explicit or Mature (`g`, `t`, `m`, `e`, `nr`) |
 | `words:>100k`, `words:10k..50k` | by length |
 | `is:complete`, `is:wip`, `is:restricted` | by state |
+| `site:wattpad`, `site:ao3,wattpad` | works with a page on that site (`-site:ao3`: found only elsewhere) |
 | `-warn:mcd`, `-is:complete`, `-crossover` | leaves those out |
 
 Pages update live as jobs change. Everything also works with JavaScript turned off, without
@@ -443,8 +444,8 @@ keep it internal.
 | `/readyz` | readiness (checks PostgreSQL) |
 | `/metrics` | Prometheus metrics |
 
-Useful metrics: `fanfold_jobs{state}` (queue depth), `fanfold_site_degraded` (1 while AO3
-trouble has paused downloads), `fanfold_downloads_total{outcome}`,
+Useful metrics: `fanfold_jobs{state}` (queue depth), `fanfold_site_degraded{site}` (1 while
+trouble on that site has paused its downloads), `fanfold_downloads_total{outcome}`,
 `fanfold_download_failures_total{kind}`, `fanfold_last_success_timestamp_seconds` (alert when
 it goes stale), and, with mail configured, `fanfold_mail_polls_total{result}` and
 `fanfold_mail_last_success_timestamp_seconds`.

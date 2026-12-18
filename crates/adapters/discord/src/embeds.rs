@@ -11,6 +11,7 @@ use fanfold_domain::{
     failure::FailureKind,
     job::{JobId, Target},
     metadata::{Chapter, SeriesPart, Tag, TagKind, WorkFacts, WorkMetadata},
+    site::SiteRef,
     work::{Ao3WorkId, SeriesId, parse_work_url},
 };
 use serde_json::{Value, json};
@@ -100,12 +101,17 @@ fn embed(event: &NotifyEvent, links: &Links) -> Value {
             links,
         ),
         NotifyEvent::SiteDegraded {
+            site,
             kind,
             message,
             retry_at,
             waiting,
-        } => degraded(*kind, message, *retry_at, *waiting),
-        NotifyEvent::SiteRecovered { down_since, at } => recovered(*down_since, *at),
+        } => degraded(*site, *kind, message, *retry_at, *waiting),
+        NotifyEvent::SiteRecovered {
+            site,
+            down_since,
+            at,
+        } => recovered(*site, *down_since, *at),
     }
 }
 
@@ -159,10 +165,17 @@ fn gave_up(
     })
 }
 
-fn degraded(kind: FailureKind, message: &str, retry_at: Timestamp, waiting: Option<u64>) -> Value {
+fn degraded(
+    site: SiteRef,
+    kind: FailureKind,
+    message: &str,
+    retry_at: Timestamp,
+    waiting: Option<u64>,
+) -> Value {
     let mut rows = vec![
         format!(
-            "Downloads are paused: {}.",
+            "Downloads from {} are paused: {}.",
+            site.name(),
             kind_help(kind).trim_end_matches('.')
         ),
         format!("The next probe runs {}.", discord_time(retry_at, 'R')),
@@ -174,7 +187,7 @@ fn degraded(kind: FailureKind, message: &str, retry_at: Timestamp, waiting: Opti
         ));
     }
     json!({
-        "author": { "name": "⚠️ AO3 looks unhealthy" },
+        "author": { "name": format!("⚠️ {} looks unhealthy", site.name()) },
         "title": "Pausing downloads until it recovers",
         "color": ORANGE,
         "description": cap(&rows.join("\n")),
@@ -182,8 +195,8 @@ fn degraded(kind: FailureKind, message: &str, retry_at: Timestamp, waiting: Opti
     })
 }
 
-fn recovered(down_since: Option<Timestamp>, at: Timestamp) -> Value {
-    let mut rows = vec!["Downloads resumed.".to_owned()];
+fn recovered(site: SiteRef, down_since: Option<Timestamp>, at: Timestamp) -> Value {
+    let mut rows = vec![format!("Downloads from {} resumed.", site.name())];
     if let Some(since) = down_since {
         rows.push(format!(
             "The trouble lasted **{}** (since {}).",
@@ -192,7 +205,7 @@ fn recovered(down_since: Option<Timestamp>, at: Timestamp) -> Value {
         ));
     }
     json!({
-        "author": { "name": "✅ AO3 is responding again" },
+        "author": { "name": format!("✅ {} is responding again", site.name()) },
         "title": "Back to normal",
         "color": GREEN,
         "description": cap(&rows.join("\n")),

@@ -64,8 +64,10 @@ impl Notifier for LogOnlyNotifier {
                 ..
             } => format!("listed series {series} \"{name}\", queued {queued}"),
             NotifyEvent::GaveUp { target, kind, .. } => format!("gave up on {target} ({kind})"),
-            NotifyEvent::SiteDegraded { kind, .. } => format!("site degraded ({kind})"),
-            NotifyEvent::SiteRecovered { .. } => "site recovered".to_owned(),
+            NotifyEvent::SiteDegraded { site, kind, .. } => {
+                format!("{} degraded ({kind})", site.name())
+            }
+            NotifyEvent::SiteRecovered { site, .. } => format!("{} recovered", site.name()),
         };
         tracing::info!(%summary, "notification (no channel configured)");
         Ok(())

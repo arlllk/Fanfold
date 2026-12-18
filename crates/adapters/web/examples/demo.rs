@@ -47,9 +47,13 @@ impl Clock for SystemClock {
 
 struct Site(Mutex<SiteStatus>);
 
+/// AO3 as set; Wattpad always well.
 impl SiteStatusSource for Site {
-    fn site_status(&self) -> SiteStatus {
-        *self.0.lock().unwrap()
+    fn site_status(&self) -> fanfold_app::ports::SitesHealth {
+        fanfold_app::ports::SitesHealth::new(vec![
+            (fanfold_domain::site::SiteRef::AO3, *self.0.lock().unwrap()),
+            (fanfold_domain::site::SiteRef::WATTPAD, SiteStatus::Healthy),
+        ])
     }
 }
 

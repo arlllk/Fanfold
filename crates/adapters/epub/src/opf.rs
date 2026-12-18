@@ -13,6 +13,15 @@ use quick_xml::{
 pub const AO3_PREFIX: &str = "ao3";
 pub const AO3_VOCABULARY: &str =
     "https://github.com/arlllk/Fanfold/blob/main/docs/epub-metadata.md#";
+/// The vocabulary behind the `fanfold:` properties (what Fanfold knows of any site's work).
+pub const FANFOLD_PREFIX: &str = "fanfold";
+pub const FANFOLD_VOCABULARY: &str =
+    "https://github.com/arlllk/Fanfold/blob/main/docs/epub-metadata.md#fanfold-";
+/// Every prefix the package declares, with its vocabulary.
+const PREFIXES: [(&str, &str); 2] = [
+    (AO3_PREFIX, AO3_VOCABULARY),
+    (FANFOLD_PREFIX, FANFOLD_VOCABULARY),
+];
 
 /// Prefix of every id Fanfold gives an element.
 pub const ID_PREFIX: &str = "fanfold-";
@@ -118,6 +127,7 @@ fn replaced(parent: &str, e: &BytesStart<'_>, epub3: bool) -> bool {
                 .as_deref()
                 .is_some_and(|n| n.starts_with("fanfold:") || n.starts_with("ao3:"))
                 || property.starts_with("ao3:")
+                || property.starts_with("fanfold:")
                 || property == "belongs-to-collection"
         }
         ("manifest", "item") => ours("id") || attr(e, "id").is_some_and(|i| is_fanficfare_log(&i)),
@@ -128,7 +138,7 @@ fn replaced(parent: &str, e: &BytesStart<'_>, epub3: bool) -> bool {
     }
 }
 
-/// The package element with the `ao3:` prefix declared.
+/// The package element with the `ao3:` and `fanfold:` prefixes declared.
 fn with_prefix(e: &BytesStart<'_>) -> BytesStart<'static> {
     let name = e.name().as_ref().to_owned();
     let mut out = BytesStart::new(name);
@@ -140,23 +150,28 @@ fn with_prefix(e: &BytesStart<'_>) -> BytesStart<'static> {
             .map_or_default(std::borrow::Cow::into_owned);
         if key == "prefix" {
             declared = true;
-            let value = if value
-                .split_whitespace()
-                .any(|p| p == format!("{AO3_PREFIX}:"))
-            {
-                value
-            } else {
-                format!("{value} {AO3_PREFIX}: {AO3_VOCABULARY}")
-                    .trim()
-                    .to_owned()
-            };
+            let mut value = value;
+            for (prefix, vocabulary) in PREFIXES {
+                if !value.split_whitespace().any(|p| p == format!("{prefix}:")) {
+                    if !value.is_empty() {
+                        value.push(' ');
+                    }
+                    value.push_str(prefix);
+                    value.push_str(": ");
+                    value.push_str(vocabulary);
+                }
+            }
             out.push_attribute((key.as_str(), value.as_str()));
         } else {
             out.push_attribute((key.as_str(), value.as_str()));
         }
     }
     if !declared {
-        let value = format!("{AO3_PREFIX}: {AO3_VOCABULARY}");
+        let value = PREFIXES
+            .iter()
+            .map(|(prefix, vocabulary)| format!("{prefix}: {vocabulary}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         out.push_attribute(("prefix", value.as_str()));
     }
     out
@@ -354,7 +369,7 @@ mod tests {
         assert!(out.contains("<dc:subject>Fandom: X</dc:subject>"));
         assert!(
             out.contains(&format!(
-                "prefix=\"calibre: https://calibre-ebook.com ao3: {AO3_VOCABULARY}\""
+                "prefix=\"calibre: https://calibre-ebook.com ao3: {AO3_VOCABULARY} fanfold: {FANFOLD_VOCABULARY}\""
             )),
             "{out}"
         );

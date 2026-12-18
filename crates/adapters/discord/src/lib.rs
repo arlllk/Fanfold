@@ -1,6 +1,6 @@
 //! [`Notifier`] that posts to Discord webhooks: rich embeds (see [`embeds`]).
 //!
-//! Downloads and series go to the main webhook; failures (gave up, AO3 unhealthy, AO3 back)
+//! Downloads and series go to the main webhook; failures (gave up, a site unhealthy, back)
 //! to a separate one, which may point at a muted channel, or nowhere.
 //!
 //! Story titles and error messages come from a third-party site, so they are treated
@@ -51,7 +51,7 @@ pub fn render(event: &NotifyEvent) -> Value {
 pub enum Channel {
     /// Downloads and series.
     Downloads,
-    /// Gave up, AO3 unhealthy, AO3 back.
+    /// Gave up, a site unhealthy, a site back.
     Failures,
 }
 
@@ -163,6 +163,7 @@ mod tests {
         metadata::{
             Author, Chapter, Date, SeriesPart, Tag, TagKind, WorkFacts, WorkMetadata, WorkStats,
         },
+        site::SiteRef,
         work::SeriesId,
     };
 
@@ -170,6 +171,7 @@ mod tests {
 
     fn recovered() -> NotifyEvent {
         NotifyEvent::SiteRecovered {
+            site: SiteRef::AO3,
             down_since: None,
             at: Timestamp::UNIX_EPOCH,
         }
@@ -452,6 +454,7 @@ mod tests {
         assert!(all.contains("users/a%20b%28c%29/pseuds/"), "{all}");
         assert_eq!(
             render(&NotifyEvent::SiteRecovered {
+                site: SiteRef::AO3,
                 down_since: None,
                 at: Timestamp::UNIX_EPOCH
             })["allowed_mentions"],
@@ -484,21 +487,27 @@ mod tests {
 
         let since = Timestamp::from_second(1_000_000).unwrap();
         let degraded = text_of(&embed(&NotifyEvent::SiteDegraded {
+            site: SiteRef::WATTPAD,
             kind: FailureKind::SiteUnavailable,
             message: "HTTP 525".into(),
             retry_at: Timestamp::from_second(1_000_240).unwrap(),
             waiting: Some(12),
         }));
         assert!(
-            degraded.contains("<t:1000240:R>") && degraded.contains("**12** jobs are waiting"),
+            degraded.contains("<t:1000240:R>")
+                && degraded.contains("**12** jobs are waiting")
+                && degraded.contains("Wattpad looks unhealthy")
+                && degraded.contains("Downloads from Wattpad are paused"),
             "{degraded}"
         );
         let recovered = text_of(&embed(&NotifyEvent::SiteRecovered {
+            site: SiteRef::WATTPAD,
             down_since: Some(since),
             at: Timestamp::from_second(1_004_380).unwrap(),
         }));
         assert!(
-            recovered.contains("responding again") && recovered.contains("**1 h 13 min**"),
+            recovered.contains("Wattpad is responding again")
+                && recovered.contains("**1 h 13 min**"),
             "{recovered}"
         );
     }
@@ -540,6 +549,7 @@ mod tests {
         );
         assert_eq!(
             channel(&NotifyEvent::SiteRecovered {
+                site: SiteRef::AO3,
                 down_since: None,
                 at: Timestamp::UNIX_EPOCH
             }),

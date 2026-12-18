@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use fanfold_app::{
-    ports::{JobCounts, SiteStatus},
+    ports::{JobCounts, SiteStatus, SitesHealth},
     stats::{MailSnapshot, StatsSnapshot},
 };
 use fanfold_domain::Timestamp;
@@ -30,7 +30,7 @@ pub fn render(
     stats: &StatsSnapshot,
     mail: &MailSnapshot,
     counts: &JobCounts,
-    site: SiteStatus,
+    sites: &SitesHealth,
     version: &str,
 ) -> String {
     let mut out = String::new();
@@ -52,10 +52,16 @@ pub fn render(
         &mut out,
         "fanfold_site_degraded",
         "gauge",
-        "1 while downloads are paused because the site is unhealthy.",
+        "1 while downloads from the site are paused because it is unhealthy.",
     );
-    let degraded = u8::from(!matches!(site, SiteStatus::Healthy));
-    let _ = writeln!(out, "fanfold_site_degraded {degraded}");
+    for (site, status) in sites.iter() {
+        let degraded = u8::from(status != SiteStatus::Healthy);
+        let _ = writeln!(
+            out,
+            "fanfold_site_degraded{{site=\"{}\"}} {degraded}",
+            site.key()
+        );
+    }
 
     metric(
         &mut out,
@@ -233,6 +239,11 @@ mod tests {
     use fanfold_domain::failure::FailureKind;
 
     use super::*;
+    use fanfold_domain::site::{SiteRef, SiteSet};
+
+    fn healthy() -> SitesHealth {
+        SitesHealth::uniform(&SiteSet::all(), SiteStatus::Healthy)
+    }
 
     fn sample() -> String {
         let stats = WorkerStats::new();
@@ -261,7 +272,7 @@ mod tests {
             &stats.snapshot(),
             &MailStats::new().snapshot(),
             &counts,
-            SiteStatus::Healthy,
+            &healthy(),
             "1.2.3",
         )
     }
@@ -274,7 +285,8 @@ mod tests {
             "fanfold_jobs{state=\"retrying\"} 3",
             "fanfold_jobs{state=\"failed\"} 4",
             "fanfold_jobs{state=\"resolved\"} 5",
-            "fanfold_site_degraded 0",
+            "fanfold_site_degraded{site=\"ao3\"} 0",
+            "fanfold_site_degraded{site=\"wattpad\"} 0",
             "fanfold_downloads_total{outcome=\"downloaded\"} 1",
             "fanfold_downloads_total{outcome=\"retry_scheduled\"} 1",
             "fanfold_download_failures_total{kind=\"site_unavailable\"} 1",
@@ -305,9 +317,18 @@ mod tests {
                 retry_at: Timestamp::from_second(1).unwrap(),
             },
         ] {
+            let sites = SitesHealth::new(vec![
+                (SiteRef::AO3, SiteStatus::Healthy),
+                (SiteRef::WATTPAD, site),
+            ]);
+            let text = render(&stats, &MailStats::new().snapshot(), &counts, &sites, "v");
             assert!(
-                render(&stats, &MailStats::new().snapshot(), &counts, site, "v")
-                    .contains("fanfold_site_degraded 1\n")
+                text.contains("fanfold_site_degraded{site=\"wattpad\"} 1\n"),
+                "{text}"
+            );
+            assert!(
+                text.contains("fanfold_site_degraded{site=\"ao3\"} 0\n"),
+                "{text}"
             );
         }
     }
@@ -318,7 +339,7 @@ mod tests {
             &WorkerStats::new().snapshot(),
             &MailStats::new().snapshot(),
             &JobCounts::default(),
-            SiteStatus::Healthy,
+            &healthy(),
             "v",
         );
         assert!(text.contains("fanfold_last_success_timestamp_seconds 0\n"));
@@ -356,7 +377,7 @@ mod tests {
             &WorkerStats::new().snapshot(),
             &MailStats::new().snapshot(),
             &JobCounts::default(),
-            SiteStatus::Healthy,
+            &healthy(),
             "a\"b\\c\nd",
         );
         assert!(
@@ -373,7 +394,7 @@ mod tests {
                 &WorkerStats::new().snapshot(),
                 &mail.snapshot(),
                 &JobCounts::default(),
-                SiteStatus::Healthy,
+                &healthy(),
                 "v",
             )
         };
