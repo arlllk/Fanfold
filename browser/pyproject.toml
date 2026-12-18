@@ -16,7 +16,7 @@ version = "0"
 description = "One Camoufox browser that makes every request Fanfold sends to AO3"
 requires-python = ">=3.14,<3.15"
 dependencies = [
-  "camoufox[geoip]==0.5.9",
+  "camoufox[geoip]==0.5.11",
 ]
 
 [tool.uv]
