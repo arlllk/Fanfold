@@ -26,10 +26,10 @@ fn source_from(site: &str, id: &str) -> Result<Source, RepoError> {
 }
 
 /// The work `source` belongs to.
-async fn owner(conn: &mut PgConnection, source: Source) -> Result<Option<WorkId>, RepoError> {
+async fn owner(conn: &mut PgConnection, source: &Source) -> Result<Option<WorkId>, RepoError> {
     let id: Option<i64> =
         sqlx::query_scalar("SELECT work_id FROM work_links WHERE site = $1 AND site_id = $2")
-            .bind(source.site())
+            .bind(source.site().key())
             .bind(source.site_id())
             .fetch_optional(conn)
             .await
@@ -40,7 +40,7 @@ async fn owner(conn: &mut PgConnection, source: Source) -> Result<Option<WorkId>
 /// Link `source` to `work` unless it is already someone's; returns its owner afterwards.
 async fn insert(
     conn: &mut PgConnection,
-    source: Source,
+    source: &Source,
     work: WorkId,
     now: Timestamp,
 ) -> Result<WorkId, RepoError> {
@@ -48,7 +48,7 @@ async fn insert(
         "INSERT INTO work_links (site, site_id, work_id, added_at_ms) VALUES ($1, $2, $3, $4)
          ON CONFLICT (site, site_id) DO NOTHING",
     )
-    .bind(source.site())
+    .bind(source.site().key())
     .bind(source.site_id())
     .bind(work.to_i64())
     .bind(to_millis(now))
@@ -62,14 +62,14 @@ async fn insert(
 
 #[async_trait]
 impl WorkLinks for PgStore {
-    async fn work_for(&self, source: Source) -> Result<Option<WorkId>, RepoError> {
+    async fn work_for(&self, source: &Source) -> Result<Option<WorkId>, RepoError> {
         let mut conn = self.pool.acquire().await.map_err(|e| backend(&e))?;
         owner(&mut conn, source).await
     }
 
     async fn work_for_or_create(
         &self,
-        source: Source,
+        source: &Source,
         now: Timestamp,
     ) -> Result<WorkId, RepoError> {
         let mut conn = self.pool.acquire().await.map_err(|e| backend(&e))?;
@@ -90,7 +90,7 @@ impl WorkLinks for PgStore {
         insert(&mut conn, source, work, now).await
     }
 
-    async fn link(&self, work: WorkId, source: Source, now: Timestamp) -> Result<(), RepoError> {
+    async fn link(&self, work: WorkId, source: &Source, now: Timestamp) -> Result<(), RepoError> {
         let mut conn = self.pool.acquire().await.map_err(|e| backend(&e))?;
         let owner = insert(&mut conn, source, work, now).await?;
         if owner == work {
@@ -145,7 +145,7 @@ impl WorkLinks for PgStore {
              SET site = EXCLUDED.site, site_id = EXCLUDED.site_id, changed_at_ms = EXCLUDED.changed_at_ms",
         )
         .bind(work.to_i64())
-        .bind(record.source.site())
+        .bind(record.source.site().key())
         .bind(record.source.site_id())
         .bind(to_millis(record.changed_at))
         .execute(&self.pool)

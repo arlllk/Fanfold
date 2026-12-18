@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use fanfold_app::{admin::AdminError, error::AppError};
-use fanfold_domain::{job::TransitionError, work::UrlError};
+use fanfold_domain::{job::TransitionError, site::SiteSet, source::SourceUrlError};
 use http::{HeaderValue, Response, StatusCode, header};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -155,14 +155,18 @@ impl ProblemDetails {
 
 // --------------------------------------------------------------------- mappings
 
-impl From<UrlError> for ProblemDetails {
-    fn from(err: UrlError) -> Self {
+/// What the "Add" form refuses: not a work on a site downloads come from, nor an AO3 series.
+impl From<SourceUrlError> for ProblemDetails {
+    fn from(err: SourceUrlError) -> Self {
         Self::typed(
             ProblemType::InvalidWorkUrl,
-            "Not an AO3 work URL",
+            "Not a link Fanfold can download",
             StatusCode::UNPROCESSABLE_ENTITY,
         )
-        .with_detail("The value must be a link to an Archive of Our Own work.")
+        .with_detail(format!(
+            "The value must be a link to a work on {}, or to an AO3 series.",
+            SiteSet::all().names_or()
+        ))
         .with_extension(
             "errors",
             json!([{ "pointer": "#/url", "detail": err.to_string() }]),
@@ -263,13 +267,13 @@ impl From<&fanfold_app::library::SourceError> for ProblemDetails {
                 StatusCode::UNPROCESSABLE_ENTITY,
             )
             .with_detail(format!(
-                "The value must be a link to a Wattpad story, or this work's own AO3 link: {reason}."
+                "The value must be a link to the work's page on {}: {reason}.",
+                SiteSet::all().names_or()
             ))
             .with_extension("errors", json!([{ "pointer": "#/url", "detail": reason }]))
         };
         match err {
             SourceError::InvalidUrl(e) => invalid(e.to_string()),
-            SourceError::NotThisWork => invalid("that is another AO3 work".to_owned()),
             SourceError::Busy(_) | SourceError::OtherWork(_) => {
                 Self::about_blank(StatusCode::CONFLICT).with_detail(err.to_string())
             }
@@ -358,11 +362,14 @@ mod tests {
 
     #[test]
     fn invalid_url_maps_to_422_with_a_pointer() {
-        let value = body(UrlError::Host.into());
+        let value = body(SourceUrlError::Host.into());
         assert_eq!(value["status"], 422);
         assert_eq!(value["type"], "urn:fanfold:problem:invalid-work-url");
         assert_eq!(value["errors"][0]["pointer"], "#/url");
-        assert_eq!(value["errors"][0]["detail"], "not an AO3 host");
+        assert_eq!(
+            value["errors"][0]["detail"],
+            "only links to AO3 and Wattpad are supported"
+        );
     }
 
     #[test]
@@ -453,7 +460,7 @@ mod tests {
     fn admin_errors_map_to_the_right_statuses() {
         use fanfold_domain::work::WorkId;
         let status = |e: AdminError| ProblemDetails::from(&e).status;
-        assert_eq!(status(AdminError::InvalidUrl(UrlError::Host)), 422);
+        assert_eq!(status(AdminError::InvalidUrl(SourceUrlError::Host)), 422);
         assert_eq!(status(AdminError::NotFound(JobId::new(1))), 404);
         assert_eq!(
             status(AdminError::WrongState(TransitionError {

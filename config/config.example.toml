@@ -87,3 +87,8 @@ push = true
 webhook = { env = "DISCORD_WEBHOOK_URL" }                    # new books, new chapters, series
 failures_webhook = { env = "DISCORD_FAILURES_WEBHOOK_URL" }  # optional: failures, e.g. a muted channel
 ui_url = "https://fanfold.example.org"                       # optional: link each message to its job
+
+# Optional, per site works are downloaded from ("ao3", "wattpad"). Every site is on by default.
+# [sites.wattpad]
+# enabled = false                  # refuse Wattpad links and stop downloading from Wattpad
+# fanficfare = "slow_down_sleep_time:2"   # more FanFicFare settings for the site (ini lines)

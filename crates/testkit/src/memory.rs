@@ -498,23 +498,23 @@ impl BookCatalog for InMemoryJobs {
 }
 
 impl JobsState {
-    fn work_for(&self, source: Source) -> Option<WorkId> {
+    fn work_for(&self, source: &Source) -> Option<WorkId> {
         self.links
             .iter()
-            .find(|(s, _)| *s == source)
+            .find(|(s, _)| s == source)
             .map(|(_, work)| *work)
     }
 }
 
 #[async_trait]
 impl WorkLinks for InMemoryJobs {
-    async fn work_for(&self, source: Source) -> Result<Option<WorkId>, RepoError> {
+    async fn work_for(&self, source: &Source) -> Result<Option<WorkId>, RepoError> {
         Ok(self.state()?.work_for(source))
     }
 
     async fn work_for_or_create(
         &self,
-        source: Source,
+        source: &Source,
         _now: Timestamp,
     ) -> Result<WorkId, RepoError> {
         let mut state = self.state()?;
@@ -528,11 +528,11 @@ impl WorkLinks for InMemoryJobs {
             WorkId::new(state.last_allocated)
                 .ok_or_else(|| RepoError::Backend("out of work ids".into()))?
         };
-        state.links.push((source, work));
+        state.links.push((source.clone(), work));
         Ok(work)
     }
 
-    async fn link(&self, work: WorkId, source: Source, _now: Timestamp) -> Result<(), RepoError> {
+    async fn link(&self, work: WorkId, source: &Source, _now: Timestamp) -> Result<(), RepoError> {
         let mut state = self.state()?;
         match state.work_for(source) {
             Some(owner) if owner == work => Ok(()),
@@ -540,7 +540,7 @@ impl WorkLinks for InMemoryJobs {
                 "{source} belongs to work {owner}"
             ))),
             None => {
-                state.links.push((source, work));
+                state.links.push((source.clone(), work));
                 Ok(())
             }
         }
@@ -552,23 +552,23 @@ impl WorkLinks for InMemoryJobs {
             .links
             .iter()
             .filter(|(_, w)| *w == work)
-            .map(|(s, _)| *s)
+            .map(|(s, _)| s.clone())
             .collect())
     }
 
     async fn preferred(&self, work: WorkId) -> Result<Option<SourceRecord>, RepoError> {
-        Ok(self.state()?.preferred.get(&work).copied())
+        Ok(self.state()?.preferred.get(&work).cloned())
     }
 
     async fn set_preferred(&self, work: WorkId, record: &SourceRecord) -> Result<(), RepoError> {
         let mut state = self.state()?;
-        if state.work_for(record.source) != Some(work) {
+        if state.work_for(&record.source) != Some(work) {
             return Err(RepoError::Conflict(format!(
                 "{} is not a source of work {work}",
                 record.source
             )));
         }
-        state.preferred.insert(work, *record);
+        state.preferred.insert(work, record.clone());
         Ok(())
     }
 }
@@ -688,7 +688,7 @@ impl LibraryCatalog for InMemoryJobs {
                         f.works
                             .iter()
                             .map(|ao3| {
-                                let work = state.work_for(Source::Ao3(*ao3));
+                                let work = state.work_for(&Source::from_ao3(*ao3));
                                 SeriesWork {
                                     ao3: *ao3,
                                     work,
@@ -816,7 +816,7 @@ impl MetadataStore for InMemoryJobs {
                 listing
                     .works
                     .iter()
-                    .filter_map(|ao3| state.work_for(Source::Ao3(*ao3))),
+                    .filter_map(|ao3| state.work_for(&Source::from_ao3(*ao3))),
             );
         }
         members.sort();

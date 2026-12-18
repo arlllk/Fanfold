@@ -29,6 +29,10 @@ pub struct WorkerRequest<'a> {
     pub personal_ini: Option<&'a str>,
     /// Send every request through fanfold-browser instead of fetching in the worker.
     pub browser: Option<BrowserRef<'a>>,
+    /// Which FanFicFare metadata lists hold which kind of tag, `(list, kind)`; absent for
+    /// the worker's own reading (AO3's lists).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag_lists: Option<&'static [(&'static str, &'static str)]>,
 }
 
 /// Where fanfold-browser is, and how long one request may take there (its queue included).

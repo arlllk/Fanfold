@@ -72,7 +72,7 @@ async fn linked(repo: &InMemoryJobs, n: u64, at: Timestamp) -> WorkId {
     let ao3 = fanfold_domain::work::Ao3WorkId::new(n).unwrap();
     fanfold_app::ports::WorkLinks::work_for_or_create(
         repo,
-        fanfold_domain::source::Source::Ao3(ao3),
+        &fanfold_domain::source::Source::from_ao3(ao3),
         at,
     )
     .await

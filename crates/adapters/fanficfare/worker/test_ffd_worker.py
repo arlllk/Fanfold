@@ -476,12 +476,15 @@ class BrowserFetcherTest(unittest.TestCase):
         self.assertNotIn("use_camoufox=true", plain.options or [])
         self.assertIn("use_camoufox=true", through.options)
 
-    def test_a_copy_on_wattpad_is_fetched_without_the_service(self):
-        story = "https://www.wattpad.com/story/55"
-        options = w.build_options(
-            w.Request("download", story, "/tmp/w", browser=w.BrowserService("http://b", 1)), None, story
+    def test_the_tag_lists_come_from_the_request(self):
+        request = w.parse_request(
+            {"url": WORK, "workdir": "/tmp/w", "tag_lists": [["genre", "freeform"], ["characters", "character"]]}
         )
-        self.assertNotIn("use_camoufox=true", options.options or [])
+        self.assertEqual(request.tag_lists, (("genre", "freeform"), ("characters", "character")))
+        self.assertIsNone(w.parse_request({"url": WORK, "workdir": "/tmp/w"}).tag_lists)
+        for bad in ("genre", [["genre"]], [["genre", ""]], [["genre", 1]], [None]):
+            with self.assertRaises(w.WorkerError, msg=repr(bad)):
+                w.parse_request({"url": WORK, "workdir": "/tmp/w", "tag_lists": bad})
 
 
 @unittest.skipUnless(HAS_FANFICFARE, "needs FanFicFare")
@@ -530,7 +533,7 @@ class WattpadMetadataTest(unittest.TestCase):
         return adapter
 
     def test_its_tags_are_free_form_and_its_author_is_the_user(self):
-        metadata = w.work_metadata(self.adapter())
+        metadata = w.work_metadata(self.adapter(), (("genre", "freeform"),))
         self.assertEqual(metadata["title"], "The Lighthouse Keeper")
         self.assertEqual(
             metadata["tags"], [{"kind": "freeform", "name": "harbor"}, {"kind": "freeform", "name": "slowburn"}]

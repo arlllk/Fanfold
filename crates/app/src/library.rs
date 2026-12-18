@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use fanfold_domain::{
     job::{Job, JobId, JobSource, JobState, Target},
-    source::{Source, SourceRecord, SourceUrlError, parse_source_url},
+    site::SiteSet,
+    source::{Source, SourceRecord, SourceUrlError},
     work::{SeriesId, WorkId},
 };
 use thiserror::Error;
@@ -31,13 +32,14 @@ pub async fn download_source(
     work: WorkId,
 ) -> Result<Option<(Source, Option<SourceRecord>)>, RepoError> {
     if let Some(chosen) = links.preferred(work).await? {
-        return Ok(Some((chosen.source, Some(chosen))));
+        return Ok(Some((chosen.source.clone(), Some(chosen))));
     }
     Ok(links
         .sources(work)
         .await?
-        .first()
-        .map(|first| (*first, None)))
+        .into_iter()
+        .next()
+        .map(|first| (first, None)))
 }
 
 /// Largest number of active jobs looked at when checking what is queued or running.
@@ -61,14 +63,12 @@ pub enum SourceError {
     Busy(Target),
     #[error("that link belongs to another work in your library (work {0})")]
     OtherWork(WorkId),
-    #[error("that is another AO3 work: only this work's own AO3 link switches back to AO3")]
-    NotThisWork,
     #[error(transparent)]
     Repo(#[from] RepoError),
 }
 
 /// What pointing a work at a source did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceChanged {
     pub source: Source,
     /// `false` when the work already downloaded from there: only a download was queued.
@@ -109,6 +109,7 @@ pub struct LibraryAdmin {
     library: Arc<dyn LibraryStore>,
     metadata: Arc<dyn MetadataStore>,
     clock: Arc<dyn Clock>,
+    sites: SiteSet,
 }
 
 impl std::fmt::Debug for LibraryAdmin {
@@ -119,7 +120,7 @@ impl std::fmt::Debug for LibraryAdmin {
 
 impl LibraryAdmin {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         jobs: Arc<dyn JobRepository>,
         catalog: Arc<dyn BookCatalog>,
         links: Arc<dyn WorkLinks>,
@@ -134,7 +135,15 @@ impl LibraryAdmin {
             library,
             metadata,
             clock,
+            sites: SiteSet::all(),
         }
+    }
+
+    /// Accept links only to `sites` (all of them by default).
+    #[must_use]
+    pub fn with_sites(mut self, sites: SiteSet) -> Self {
+        self.sites = sites;
+        self
     }
 
     /// Delete a work's book (and cancel its queued downloads). `log_to` is the job whose
@@ -215,12 +224,12 @@ impl LibraryAdmin {
         work: WorkId,
         url: &str,
     ) -> Result<SourceChanged, SourceError> {
-        let source = parse_source_url(url)?;
-        match self.links.work_for(source).await? {
-            Some(owner) if owner != work => return Err(SourceError::OtherWork(owner)),
-            // Another AO3 work is not a copy of this one: AO3 links stay with their own work.
-            None if source.is_ao3() => return Err(SourceError::NotThisWork),
-            _ => {}
+        let source = self.sites.parse(url)?;
+        // A page no work has yet becomes this work's (a copy, or the work posted again).
+        if let Some(owner) = self.links.work_for(&source).await?
+            && owner != work
+        {
+            return Err(SourceError::OtherWork(owner));
         }
         let target = Target::Work(work);
         let active = self.active_jobs().await?;
@@ -234,14 +243,14 @@ impl LibraryAdmin {
         let current = download_source(self.links.as_ref(), work)
             .await?
             .map(|(current, _)| current);
-        let changed = current != Some(source);
+        let changed = current.as_ref() != Some(&source);
         if changed {
-            self.links.link(work, source, now).await?;
+            self.links.link(work, &source, now).await?;
             self.links
                 .set_preferred(
                     work,
                     &SourceRecord {
-                        source,
+                        source: source.clone(),
                         changed_at: now,
                     },
                 )

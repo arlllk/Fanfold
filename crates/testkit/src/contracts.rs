@@ -23,7 +23,8 @@ use fanfold_domain::{
         WorkFacts, WorkMetadata, WorkStats,
     },
     retry::RetryPolicy,
-    source::{Source, SourceRecord, WattpadStoryId},
+    site::SiteRef,
+    source::{Source, SourceRecord},
     work::{Ao3WorkId, FIRST_ALLOCATED, SeriesId, WorkId},
 };
 
@@ -39,11 +40,15 @@ fn ao3(n: u64) -> Ao3WorkId {
     Ao3WorkId::new(n).unwrap()
 }
 
+fn story(n: u64) -> Source {
+    Source::new(SiteRef::WATTPAD, &n.to_string()).unwrap()
+}
+
 /// Link AO3 work `n` to the library's work of the same number, as adding its link does.
 async fn known(links: &dyn WorkLinks, n: u64) {
     assert_eq!(
         links
-            .work_for_or_create(Source::Ao3(ao3(n)), t(0))
+            .work_for_or_create(&Source::from_ao3(ao3(n)), t(0))
             .await
             .unwrap(),
         work(n)
@@ -1099,21 +1104,24 @@ where
     Fut: Future<Output = Arc<dyn WorkLinks>>,
 {
     let links = make().await;
-    let first = Source::Ao3(ao3(10_000_001));
-    let wattpad = Source::Wattpad(WattpadStoryId::new(i64::MAX as u64).unwrap());
-    let other = Source::Wattpad(WattpadStoryId::new(55).unwrap());
-    assert_eq!(links.work_for(first).await.unwrap(), None);
+    let first = Source::from_ao3(ao3(10_000_001));
+    let wattpad = story(i64::MAX as u64);
+    let other = story(55);
+    assert_eq!(links.work_for(&first).await.unwrap(), None);
     assert_eq!(links.sources(work(10_000_001)).await.unwrap(), vec![]);
 
     // A work first added from AO3 is numbered after it; anything else is allocated.
-    let keeper = links.work_for_or_create(first, t(1)).await.unwrap();
+    let keeper = links.work_for_or_create(&first, t(1)).await.unwrap();
     assert_eq!(keeper, work(10_000_001));
-    assert_eq!(links.work_for_or_create(first, t(2)).await.unwrap(), keeper);
-    assert_eq!(links.work_for(first).await.unwrap(), Some(keeper));
-    let fresh = links.work_for_or_create(other, t(3)).await.unwrap();
+    assert_eq!(
+        links.work_for_or_create(&first, t(2)).await.unwrap(),
+        keeper
+    );
+    assert_eq!(links.work_for(&first).await.unwrap(), Some(keeper));
+    let fresh = links.work_for_or_create(&other, t(3)).await.unwrap();
     assert!(fresh.get() >= FIRST_ALLOCATED, "{fresh}");
     let next = links
-        .work_for_or_create(Source::Ao3(ao3(FIRST_ALLOCATED + 5)), t(4))
+        .work_for_or_create(&Source::from_ao3(ao3(FIRST_ALLOCATED + 5)), t(4))
         .await
         .unwrap();
     assert!(
@@ -1122,15 +1130,18 @@ where
     );
 
     // More sources for a work; a source never belongs to two works.
-    links.link(keeper, wattpad, t(5)).await.unwrap();
-    links.link(keeper, wattpad, t(6)).await.unwrap();
-    assert_eq!(links.work_for(wattpad).await.unwrap(), Some(keeper));
-    assert_eq!(links.sources(keeper).await.unwrap(), vec![first, wattpad]);
+    links.link(keeper, &wattpad, t(5)).await.unwrap();
+    links.link(keeper, &wattpad, t(6)).await.unwrap();
+    assert_eq!(links.work_for(&wattpad).await.unwrap(), Some(keeper));
+    assert_eq!(
+        links.sources(keeper).await.unwrap(),
+        vec![first.clone(), wattpad.clone()]
+    );
     assert!(matches!(
-        links.link(fresh, wattpad, t(7)).await,
+        links.link(fresh, &wattpad, t(7)).await,
         Err(RepoError::Conflict(_))
     ));
-    assert_eq!(links.sources(fresh).await.unwrap(), vec![other]);
+    assert_eq!(links.sources(fresh).await.unwrap(), vec![other.clone()]);
 
     // The preferred source: none until chosen, one of the work's own, replaced by the next.
     assert_eq!(links.preferred(keeper).await.unwrap(), None);

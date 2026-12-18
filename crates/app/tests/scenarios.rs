@@ -51,6 +51,11 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with_sites(fanfold_domain::site::SiteSet::all())
+    }
+
+    /// With downloads only from `sites`.
+    fn with_sites(sites: fanfold_domain::site::SiteSet) -> Self {
         let jobs = Arc::new(InMemoryJobs::new());
         let library = Arc::new(InMemoryLibrary::new());
         let downloader = Arc::new(ScriptedDownloader::new());
@@ -82,7 +87,8 @@ impl Harness {
                     max_open_for: Duration::from_secs(600),
                 },
             },
-        );
+        )
+        .with_sites(sites);
         Self {
             jobs,
             library,
@@ -97,10 +103,11 @@ impl Harness {
     /// The library's work for AO3 work `n`, as adding its link makes it.
     async fn link(&self, n: u64) -> WorkId {
         use fanfold_app::ports::WorkLinks as _;
-        let ao3 =
-            fanfold_domain::source::Source::Ao3(fanfold_domain::work::Ao3WorkId::new(n).unwrap());
+        let ao3 = fanfold_domain::source::Source::from_ao3(
+            fanfold_domain::work::Ao3WorkId::new(n).unwrap(),
+        );
         self.jobs
-            .work_for_or_create(ao3, self.clock_now())
+            .work_for_or_create(&ao3, self.clock_now())
             .await
             .unwrap()
     }
@@ -1452,13 +1459,12 @@ async fn nothing_is_deleted_while_one_of_the_series_works_is_downloading() {
 const WATTPAD_LINK: &str = "https://www.wattpad.com/story/77-the-story";
 
 fn ao3(work: u64) -> fanfold_domain::source::Source {
-    fanfold_domain::source::Source::Ao3(fanfold_domain::work::Ao3WorkId::new(work).unwrap())
+    fanfold_domain::source::Source::from_ao3(fanfold_domain::work::Ao3WorkId::new(work).unwrap())
 }
 
 fn wattpad(story: u64) -> fanfold_domain::source::Source {
-    fanfold_domain::source::Source::Wattpad(
-        fanfold_domain::source::WattpadStoryId::new(story).unwrap(),
-    )
+    fanfold_domain::source::Source::new(fanfold_domain::site::SiteRef::WATTPAD, &story.to_string())
+        .unwrap()
 }
 
 /// A work in the library that AO3 then deleted (the returned failed job), pointed at its
@@ -1632,22 +1638,20 @@ async fn a_bad_link_or_a_running_download_changes_nothing() {
     let work = h.link(5).await;
     let other = h.link(6).await;
     h.jobs
-        .link(other, wattpad(88), h.clock_now())
+        .link(other, &wattpad(88), h.clock_now())
         .await
         .unwrap();
     let admin = library_admin(&h);
     for (link, err) in [
         (
             "https://www.wattpad.com/123-a-chapter",
-            SourceError::InvalidUrl(SourceUrlError::WattpadPart),
+            SourceError::InvalidUrl(SourceUrlError::Page(
+                fanfold_domain::site::wattpad::CHAPTER_LINK,
+            )),
         ),
         (
             "https://example.com/story/1",
             SourceError::InvalidUrl(SourceUrlError::Host),
-        ),
-        (
-            "https://archiveofourown.org/works/7",
-            SourceError::NotThisWork,
         ),
         (
             "https://archiveofourown.org/works/6",
@@ -1692,4 +1696,92 @@ async fn a_download_waiting_out_a_back_off_runs_as_soon_as_the_source_changes() 
     h.downloader.push_ok("Story");
     h.worker.run_once().await.unwrap();
     assert_eq!(h.downloader.requests().last().unwrap().source, wattpad(77));
+}
+
+#[tokio::test]
+async fn a_work_found_only_on_wattpad_is_its_own_work_described_by_wattpad() {
+    use fanfold_app::ports::WorkLinks as _;
+
+    let h = Harness::new();
+    let admin = fanfold_app::admin::JobAdmin::new(h.jobs.clone(), h.jobs.clone(), h.clock.clone());
+    let fanfold_app::ports::EnqueueOutcome::Created(job) =
+        admin.add_url(WATTPAD_LINK).await.unwrap()
+    else {
+        panic!("a new work is queued");
+    };
+    let Target::Work(work) = job.target else {
+        panic!("{job:?}");
+    };
+    assert!(
+        work.get() >= fanfold_domain::work::FIRST_ALLOCATED,
+        "{work}"
+    );
+    assert_eq!(h.jobs.sources(work).await.unwrap(), vec![wattpad(77)]);
+
+    h.downloader.push_ok("On Wattpad");
+    h.worker.run_once().await.unwrap();
+    assert_eq!(h.job(job.id).await.state, JobState::Succeeded);
+    assert_eq!(h.downloader.requests()[0].source, wattpad(77));
+    assert_eq!(
+        h.library.published()[0].0,
+        format!("single/Author/On Wattpad {work}.epub")
+    );
+
+    // With no page on a site that keeps the record, Wattpad's word is the work's: a new
+    // title is taken, not held back as for a copy of an AO3 work.
+    h.clock.advance(Duration::from_secs(3600));
+    admin.check_work(work).await.unwrap();
+    h.downloader.push_ok("Renamed on Wattpad");
+    h.worker.run_once().await.unwrap();
+    let book = fanfold_app::ports::BookCatalog::get(h.jobs.as_ref(), work)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(book.title, "Renamed on Wattpad");
+    assert_eq!(
+        h.jobs.work_state(work).await.unwrap().unwrap().facts.title,
+        "Renamed on Wattpad"
+    );
+}
+
+#[tokio::test]
+async fn a_site_turned_off_is_refused_when_adding_and_when_downloading() {
+    use fanfold_domain::{
+        site::{SiteRef, SiteSet},
+        source::SourceUrlError,
+    };
+
+    let only_ao3 = SiteSet::only(&[SiteRef::AO3]);
+    let h = Harness::with_sites(only_ao3.clone());
+    let admin = fanfold_app::admin::JobAdmin::new(h.jobs.clone(), h.jobs.clone(), h.clock.clone())
+        .with_sites(only_ao3.clone());
+    assert_eq!(
+        admin.add_url(WATTPAD_LINK).await.unwrap_err(),
+        fanfold_app::admin::AdminError::InvalidUrl(SourceUrlError::Disabled(SiteRef::WATTPAD))
+    );
+    assert_eq!(
+        library_admin(&h)
+            .with_sites(only_ao3)
+            .change_source(h.link(5).await, WATTPAD_LINK)
+            .await
+            .unwrap_err(),
+        fanfold_app::library::SourceError::InvalidUrl(SourceUrlError::Disabled(SiteRef::WATTPAD))
+    );
+
+    // A work chosen to download from Wattpad before it was turned off fails, saying so.
+    let work = h.link(6).await;
+    library_admin(&h)
+        .change_source(work, WATTPAD_LINK)
+        .await
+        .unwrap();
+    h.worker.run_once().await.unwrap();
+    assert!(h.downloader.requests().is_empty(), "nothing fetched");
+    let failed = h.jobs.all_jobs().pop().unwrap();
+    assert_eq!(failed.state, JobState::Failed);
+    assert_eq!(
+        failed.last_error.as_deref(),
+        Some(
+            "downloading from Wattpad is turned off; the work downloads from https://www.wattpad.com/story/77"
+        )
+    );
 }

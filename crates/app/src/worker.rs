@@ -12,6 +12,7 @@ use fanfold_domain::{
     library::{series_book_path, series_folder, single_book_path},
     metadata::FollowSource,
     retry::RetryPolicy,
+    site::SiteSet,
     source::Source,
     work::{SeriesId, WorkId},
 };
@@ -83,6 +84,8 @@ pub struct Worker {
     stats: Arc<WorkerStats>,
     /// When the current site trouble began (the breaker tripped), for the recovery notice.
     down_since: Mutex<Option<fanfold_domain::Timestamp>>,
+    /// The sites downloads may come from.
+    sites: SiteSet,
 }
 
 impl fmt::Debug for Worker {
@@ -142,19 +145,22 @@ fn same_chapter(
     }
 }
 
-/// A copy of the work elsewhere tells what its text is now; AO3's record (`previous`) keeps
-/// the rest ([`WorkMetadata::over_ao3_record`]), and the book keeps its AO3 title.
+/// A copy of the work tells what its text is now; the work's record (`previous`, when the
+/// work has a page on a site that keeps the record, `has_record`) keeps the rest
+/// ([`WorkMetadata::over_record`]), and the book keeps the record's title. A work only known
+/// from sites that keep no record is described by what it was downloaded from.
 ///
-/// [`WorkMetadata::over_ao3_record`]: fanfold_domain::metadata::WorkMetadata::over_ao3_record
-fn keep_ao3_record(
-    source: Source,
+/// [`WorkMetadata::over_record`]: fanfold_domain::metadata::WorkMetadata::over_record
+fn keep_record(
+    source: &Source,
+    has_record: bool,
     previous: Option<&fanfold_domain::metadata::WorkState>,
     book: &mut DownloadedBook,
 ) {
-    if let Some(ao3) = previous.filter(|_| !source.is_ao3())
+    if let Some(record) = previous.filter(|_| has_record && !source.keeps_record())
         && let Some(observed) = book.metadata.take()
     {
-        let merged = observed.over_ao3_record(ao3);
+        let merged = observed.over_record(record);
         book.title.clone_from(&merged.facts.title);
         book.metadata = Some(merged);
     }
@@ -178,7 +184,16 @@ impl Worker {
             breaker: Mutex::new(CircuitBreaker::new(config.breaker)),
             stats: Arc::new(WorkerStats::new()),
             down_since: Mutex::new(None),
+            sites: SiteSet::all(),
         }
+    }
+
+    /// Download only from `sites` (all of them by default): a work that downloads from
+    /// another fails, saying so.
+    #[must_use]
+    pub fn with_sites(mut self, sites: SiteSet) -> Self {
+        self.sites = sites;
+        self
     }
 
     /// Counters for the metrics endpoint.
@@ -281,14 +296,15 @@ impl Worker {
             .downloader
             .download(&DownloadRequest {
                 work,
-                source,
+                source: source.clone(),
                 existing,
             })
             .await?;
 
         // The chapters recorded before this download tell what an update added.
         let previous = self.ports.metadata.work_state(work).await.ok().flatten();
-        keep_ao3_record(source, previous.as_ref(), &mut book);
+        let has_record = self.has_record(work).await;
+        keep_record(&source, has_record, previous.as_ref(), &mut book);
         // What the site said is recorded first, even when the book itself did not change.
         if let Err(err) = self.record_metadata(job, &book).await {
             self.ports.downloader.release(&book).await;
@@ -396,6 +412,11 @@ impl Worker {
                 message: format!("work {work} has no page to download it from"),
                 log: String::new(),
             })?;
+        self.sites.check(&source).map_err(|e| DownloadError {
+            kind: FailureKind::Permanent,
+            message: format!("{e}; the work downloads from {}", source.url()),
+            log: String::new(),
+        })?;
         if !source.is_ao3() {
             let url = source.url();
             let line = format!("downloading from {}: {url}", source.name());
@@ -444,7 +465,7 @@ impl Worker {
             .ok()
             .and_then(|followed| followed.first().copied());
         let ao3 = match self.ports.links.sources(metadata.work).await {
-            Ok(sources) => sources.into_iter().find_map(Source::ao3),
+            Ok(sources) => sources.iter().find_map(Source::ao3),
             Err(e) => {
                 tracing::warn!(error = %e, "cannot read the work's links for the book");
                 None
@@ -563,7 +584,7 @@ impl Worker {
             let work = self
                 .ports
                 .links
-                .work_for_or_create(Source::Ao3(*ao3), now)
+                .work_for_or_create(&Source::from_ao3(*ao3), now)
                 .await
                 .map_err(store)?;
             match self
@@ -699,6 +720,15 @@ impl Worker {
             self.announce_recovery().await;
         }
         Ok(Outcome::Failed(resolution))
+    }
+
+    /// Whether the work has a page on a site that keeps the record (AO3).
+    async fn has_record(&self, work: WorkId) -> bool {
+        self.ports
+            .links
+            .sources(work)
+            .await
+            .is_ok_and(|sources| sources.iter().any(Source::keeps_record))
     }
 
     /// The page of what a job fetches: a series' AO3 page, a work's download source.

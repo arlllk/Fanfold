@@ -6,6 +6,7 @@
 
 pub mod protocol;
 pub mod runner;
+pub mod sites;
 
 use std::{
     path::{Path, PathBuf},
@@ -18,9 +19,7 @@ use std::{
 
 use async_trait::async_trait;
 use fanfold_app::ports::{DownloadError, DownloadRequest, DownloadedBook, Downloader};
-use fanfold_domain::{
-    failure::FailureKind, metadata::SeriesMetadata, source::Source, work::SeriesId,
-};
+use fanfold_domain::{failure::FailureKind, metadata::SeriesMetadata, work::SeriesId};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::{
@@ -202,9 +201,9 @@ impl FanFicFareDownloader {
         match task {
             // The template stands for AO3 (tests point it at FanFicFare's offline site);
             // a copy elsewhere is fetched from its own address.
-            Task::Download(request) => Ok(match request.source {
-                Source::Ao3(ao3) => self.config.url_template.replace("{id}", &ao3.to_string()),
-                other @ Source::Wattpad(_) => other.url(),
+            Task::Download(request) => Ok(match request.source.ao3() {
+                Some(ao3) => self.config.url_template.replace("{id}", &ao3.to_string()),
+                None => request.source.url(),
             }),
             Task::ListSeries(series) => self.series_url(series).ok_or_else(|| {
                 self.error(
@@ -269,7 +268,10 @@ impl FanFicFareDownloader {
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned());
         let browser_url = self.config.browser.as_ref().map(|b| b.url.to_string());
-        let browser = self.browser_ref(browser_url.as_deref());
+        let profile = task.profile();
+        let browser = self
+            .browser_ref(browser_url.as_deref())
+            .filter(|_| profile.browser);
         let payload = serde_json::to_vec(&WorkerRequest {
             op: task.op(),
             url: &url,
@@ -277,6 +279,7 @@ impl FanFicFareDownloader {
             workdir: &workdir_str,
             personal_ini: ini_str.as_deref(),
             browser,
+            tag_lists: profile.tag_lists,
         })
         .map_err(|e| {
             self.error(
@@ -374,6 +377,14 @@ impl Task<'_> {
             Self::ListSeries(_) => "list_series",
         }
     }
+
+    /// How FanFicFare reads the site the task fetches from (series are AO3's).
+    fn profile(self) -> sites::SiteProfile {
+        match self {
+            Self::Download(request) => sites::profile(request.source.site()),
+            Self::ListSeries(_) => sites::profile(fanfold_domain::site::SiteRef::AO3),
+        }
+    }
 }
 
 async fn remove_dir(dir: &Path) {
@@ -423,10 +434,7 @@ impl Downloader for FanFicFareDownloader {
 mod tests {
     use std::sync::Mutex;
 
-    use fanfold_domain::{
-        source::{Source, WattpadStoryId},
-        work::WorkId,
-    };
+    use fanfold_domain::{source::Source, work::WorkId};
 
     use super::*;
     use crate::runner::{ProcessOutput, TokioProcessRunner};
@@ -486,7 +494,7 @@ mod tests {
     fn request(existing: Option<PathBuf>) -> DownloadRequest {
         DownloadRequest {
             work: WorkId::new(42).unwrap(),
-            source: Source::Ao3(fanfold_domain::work::Ao3WorkId::new(42).unwrap()),
+            source: Source::from_ao3(fanfold_domain::work::Ao3WorkId::new(42).unwrap()),
             existing,
         }
     }
@@ -497,14 +505,38 @@ mod tests {
         let runner = ScriptedRunner::new(vec![out(
             r#"{"status":"error","kind":"not_found","message":"gone"}"#,
         )]);
-        let dl = downloader(Arc::clone(&runner), scratch.path());
+        let mut dl = downloader(Arc::clone(&runner), scratch.path());
+        dl.config.browser = Some(BrowserService {
+            url: "http://browser.test:8080".parse().unwrap(),
+            timeout: Duration::from_secs(60),
+        });
         let wattpad = DownloadRequest {
-            source: Source::Wattpad(WattpadStoryId::new(555).unwrap()),
+            source: Source::new(fanfold_domain::site::SiteRef::WATTPAD, "555").unwrap(),
             ..request(None)
         };
         dl.download(&wattpad).await.unwrap_err();
         let req: serde_json::Value = serde_json::from_slice(&runner.specs()[0].stdin).unwrap();
         assert_eq!(req["url"], "https://www.wattpad.com/story/555");
+        // Read as its profile says: no browser (only AO3 needs one), its own tag lists.
+        assert_eq!(req["browser"], serde_json::Value::Null);
+        assert_eq!(req["tag_lists"], serde_json::json!([["genre", "freeform"]]));
+    }
+
+    #[tokio::test]
+    async fn an_ao3_download_goes_through_the_browser_when_there_is_one() {
+        let scratch = tempfile::tempdir().unwrap();
+        let runner = ScriptedRunner::new(vec![out(
+            r#"{"status":"error","kind":"not_found","message":"gone"}"#,
+        )]);
+        let mut dl = downloader(Arc::clone(&runner), scratch.path());
+        dl.config.browser = Some(BrowserService {
+            url: "http://browser.test:8080".parse().unwrap(),
+            timeout: Duration::from_secs(60),
+        });
+        dl.download(&request(None)).await.unwrap_err();
+        let req: serde_json::Value = serde_json::from_slice(&runner.specs()[0].stdin).unwrap();
+        assert_eq!(req["browser"]["timeout_ms"], 60_000);
+        assert!(req.get("tag_lists").is_none(), "{req}");
     }
 
     #[tokio::test]
@@ -1231,7 +1263,7 @@ mod tests {
         .unwrap();
         let mut req = request(None);
         req.work = WorkId::new(1002).unwrap();
-        req.source = Source::Ao3(fanfold_domain::work::Ao3WorkId::new(1002).unwrap());
+        req.source = Source::from_ao3(fanfold_domain::work::Ao3WorkId::new(1002).unwrap());
         let book = real_downloader(scratch.path(), &ini, "http://test1.com?sid={id}")
             .download(&req)
             .await

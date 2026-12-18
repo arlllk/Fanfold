@@ -32,7 +32,7 @@ the work, keeps the library tidy and gives you the interface. It was inspired by
 
 ## Contents
 
-[Quick start](#quick-start) · [Configuration](#configuration) · [Adding works](#adding-works) ·
+[Quick start](#quick-start) · [Configuration](#configuration) · [Adding works](#adding-works) · [Sites](#sites) ·
 [The library and its history](#the-library-and-its-history) ·
 [What is in each book](#what-is-in-each-book) ·
 [Getting past Cloudflare](#getting-past-cloudflare) · [The web interface](#the-web-interface) ·
@@ -130,6 +130,7 @@ password = { file = "/run/secrets/x" } # a file (a trailing newline is ignored)
 | `[worker]` | `poll_interval` (`5s`), `concurrency` (1) | Keep concurrency at 1: AO3 rate-limits. |
 | `[web]` | `listen` (`0.0.0.0:8080`), `ops_listen` (`0.0.0.0:9090`), `page_size` (20), `moon_reader_button` (`"android"`) | The interface, and the health and metrics port. `moon_reader_button` is when book pages offer "Open in Moon+ Reader" (needs the [fanfold-moonbridge](https://github.com/arlllk/fanfold-moonbridge) Android app): `"android"`, `"always"` or `"never"`. |
 | `[mail]` | see [Adding works](#adding-works) | Optional. Queue works from AO3 emails. |
+| `[sites.<site>]` | `enabled` (`true`), `fanficfare` (`""`) | Per site works are downloaded from (`ao3`, `wattpad`): `enabled = false` refuses its links and stops its downloads; `fanficfare` adds FanFicFare settings (ini lines, no `[section]`) to the site's section. See [Sites](#sites). |
 | `[discord]` | `webhook`, `failures_webhook`, `ui_url` | Optional. Rich messages for new books, new chapters and followed series go to `webhook`; failures (gave up, AO3 unhealthy, AO3 back) only to `failures_webhook`, if set (a muted channel works well). `ui_url` links each message to its job. |
 
 Logs go to standard output. `RUST_LOG=debug` raises the detail and `FANFOLD_LOG_FORMAT=json`
@@ -144,7 +145,8 @@ docker exec fanfold fanfold enqueue https://archiveofourown.org/works/123
 ```
 
 A work that is already queued or running is not queued twice. Links with `?view_adult=true`
-or a chapter path are understood.
+or a chapter path are understood. A Wattpad story's link (`https://www.wattpad.com/story/123-…`)
+works too: a work found only on Wattpad is a work of its own, described by Wattpad.
 
 **A whole series.** Paste a series link (`https://archiveofourown.org/series/123`). Fanfold
 lists the series, follows it, and queues every work in it; each is filed under the series'
@@ -179,7 +181,7 @@ backfill = "7d"                             # first start only: how far back to 
 
 **A work deleted from AO3, from a copy on Wattpad.** If a work in your library disappears from
 AO3 and its author reposted it on Wattpad, open the book's page, expand **Download from another
-site…** under *Downloads from*, and paste the story's Wattpad link
+site…** under *Links*, and paste the story's Wattpad link
 (`https://www.wattpad.com/story/123-…`, the story's page, not a chapter's). Fanfold queues a
 download from Wattpad and from then on checks Wattpad for updates instead of AO3.
 
@@ -189,10 +191,29 @@ download from Wattpad and from then on checks Wattpad for updates instead of AO3
 - The work keeps what AO3 said about it: title, creators, summary, rating, tags and series.
   Wattpad supplies the chapters, the status and the last update date (and the word count,
   when FanFicFare reports one).
-- **Back to AO3** on the same page (or pasting the work's own AO3 link) switches back, again
-  replacing the book from scratch.
+- The book's page lists every link of the work; **Download from here** next to the AO3 one
+  switches back, again replacing the book from scratch.
 - Wattpad is fetched over plain HTTP even with fanfold-browser configured: its story API needs
   no browser and no login.
+
+## Sites
+
+Fanfold downloads from AO3 and Wattpad. A work is Fanfold's own (its id is in the book's
+address and file name), and has links to its pages on these sites; it downloads from the one
+chosen on its page, else its first. A work first added from AO3 is numbered as AO3 numbers it;
+others get numbers from 1,000,000,000,000. Mail notifications and series are AO3's.
+
+Sites are plugins. Adding one takes no change to the rest of Fanfold:
+
+1. **The site** (`crates/domain/src/site/<site>.rs`): an implementation of `Site`, which says
+   its key, its name, how its links read (link to page id) and its page address. Add it to
+   `SITES` in `crates/domain/src/site.rs`.
+2. **The database**: a migration with one line, `INSERT INTO sites (key, name) VALUES (...)`.
+   A test fails if a site in `SITES` is missing from the table.
+3. **FanFicFare** (only if needed): an entry in `PROFILES`
+   (`crates/adapters/fanficfare/src/sites.rs`) for settings in its ini section, the browser,
+   or which of FanFicFare's lists hold which tags. FanFicFare reads most sites without one.
+4. **The configuration** (optional): `[sites.<key>]` turns it off or adds FanFicFare settings.
 
 ## The library and its history
 

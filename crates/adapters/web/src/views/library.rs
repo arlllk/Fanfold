@@ -14,8 +14,9 @@ use fanfold_app::{
 use fanfold_domain::{
     Timestamp,
     metadata::{TagKind, WorkState},
+    site::SiteSet,
     source::Source,
-    work::{Ao3WorkId, SeriesId, WorkId},
+    work::{SeriesId, WorkId},
 };
 use maud::{Markup, html};
 
@@ -1004,8 +1005,8 @@ pub struct BookModel {
     pub state: Option<WorkState>,
     /// Where the work is downloaded from (`None`: from nowhere, it has no link).
     pub source: Option<Source>,
-    /// The work on AO3, when it has a page there.
-    pub ao3: Option<Ao3WorkId>,
+    /// Its pages on every site, in the order they were added.
+    pub links: Vec<Source>,
     pub moon_reader: MoonReaderButton,
 }
 
@@ -1047,9 +1048,10 @@ fn stat(label: &str, value: Option<String>) -> Markup {
 /// Cover, title, byline, badges and the actions.
 fn work_head(
     entry: &LibraryEntry,
-    ao3: Option<Ao3WorkId>,
+    source: Option<&Source>,
     moon_reader: MoonReaderButton,
 ) -> Markup {
+    let work = entry.book.work;
     html! {
         header class="work-head flex flex-col gap-5 sm:flex-row sm:items-start" {
             (cover(entry, true))
@@ -1074,10 +1076,12 @@ fn work_head(
                     }
                 }
                 div class="actions mt-2 flex flex-wrap gap-2" {
-                    @if let Some(ao3) = ao3 {
-                        a class="btn" href=(ao3.canonical_url()) target="_blank" rel="noreferrer noopener" { "Open on AO3" }
+                    @if let Some(source) = source {
+                        a class="btn" href=(source.url()) target="_blank" rel="noreferrer noopener" { "Open on " (source.name()) }
                         // Queues the work, which downloads from wherever it downloads from.
-                        (download_form(&ao3.canonical_url(), "Check for updates", true))
+                        form method="post" action=(format!("/works/{work}/check")) {
+                            button class="btn btn-primary" type="submit" { "Check for updates" }
+                        }
                     }
                     @match moon_reader {
                         // `androidOnly` reveals it on Android; hidden elsewhere and without scripts.
@@ -1146,7 +1150,7 @@ pub fn book_content(m: &BookModel) -> Markup {
     html! {
         a class="back text-sm" href="/library" { "← Library" }
         article class="work flex flex-col gap-8" {
-            (work_head(entry, m.ao3, m.moon_reader))
+            (work_head(entry, m.source.as_ref(), m.moon_reader))
 
             @if let Some(f) = facts {
                 @let paragraphs = summary_paragraphs(&f.summary_html);
@@ -1198,7 +1202,7 @@ pub fn book_content(m: &BookModel) -> Markup {
                 }
             }
 
-            (source_section(work, m.source, m.ao3))
+            (links_section(work, m.source.as_ref(), &m.links))
 
             (danger_zone(
                 &format!("/works/{work}/delete"),
@@ -1210,20 +1214,32 @@ pub fn book_content(m: &BookModel) -> Markup {
     }
 }
 
-/// Where the work downloads from, and the form that points it somewhere else: a Wattpad
-/// copy of a work deleted from AO3, or back to AO3.
-fn source_section(work: WorkId, source: Option<Source>, ao3: Option<Ao3WorkId>) -> Markup {
+/// The work's pages on every site, the one it downloads from, and the form that adds
+/// another (a copy of a work deleted from AO3, say) to download from.
+fn links_section(work: WorkId, source: Option<&Source>, links: &[Source]) -> Markup {
+    let sites = SiteSet::all().names_or();
     html! {
-        section class="source flex flex-col gap-2 text-sm" {
-            h2 class="eyebrow" { "Downloads from" }
-            @if let Some(source) = source {
-                @let url = source.url();
-                p {
-                    span class="font-semibold" { (source.name()) } " · "
-                    a class="mono break-all" href=(url) target="_blank" rel="noreferrer noopener" { (url) }
+        section class="links flex flex-col gap-2 text-sm" {
+            h2 class="eyebrow" { "Links" }
+            @if links.is_empty() {
+                p class="text-muted" { "None: the work has no page to download it from." }
+            }
+            ul class="flex flex-col gap-2" {
+                @for link in links {
+                    @let url = link.url();
+                    li class="flex flex-wrap items-center gap-x-2 gap-y-1" {
+                        span class="font-semibold" { (link.name()) }
+                        a class="mono min-w-0 break-all" href=(url) target="_blank" rel="noreferrer noopener" { (url) }
+                        @if source == Some(link) {
+                            span class="chip tone-ok" { "Downloads from here" }
+                        } @else {
+                            form method="post" action=(format!("/works/{work}/source")) {
+                                input type="hidden" name="url" value=(url);
+                                button class="btn" type="submit" { "Download from here" }
+                            }
+                        }
+                    }
                 }
-            } @else {
-                p class="text-muted" { "Nowhere: the work has no link to download it from." }
             }
             details class="group rounded-lg border border-rule px-4 py-2" {
                 summary class="cursor-pointer text-muted select-none group-open:text-ink" {
@@ -1231,24 +1247,18 @@ fn source_section(work: WorkId, source: Option<Source>, ao3: Option<Ao3WorkId>) 
                 }
                 div class="flex flex-col gap-3 py-2" {
                     p class="text-muted" {
-                        "Deleted from AO3? Paste the link of a copy on Wattpad: the story's page ("
-                        span class="mono" { "wattpad.com/story/…" } "), not a chapter's. "
+                        "Deleted, or posted somewhere else too? Paste the link to the work's page on " (sites)
+                        " (a Wattpad story's page, " span class="mono" { "wattpad.com/story/…" } ", not a chapter's). "
                         "The next download replaces this book from scratch, at the same path, so your "
-                        "e-reader keeps it. The work keeps its AO3 title, creators, tags and series."
+                        "e-reader keeps it. A work with an AO3 page keeps its AO3 title, creators, tags and series."
                     }
                     form method="post" action=(format!("/works/{work}/source")) class="flex flex-col gap-1.5" {
-                        label for="source-url" class="sr-only" { "Link to the story on Wattpad" }
+                        label for="source-url" class="sr-only" { "Link to the work on another site" }
                         div class="field-row flex gap-2" {
                             input id="source-url" name="url" type="url" required inputmode="url" autocomplete="off"
                                   autocapitalize="off" spellcheck="false" class="field font-mono text-sm"
                                   placeholder="https://www.wattpad.com/story/…";
                             button class="btn btn-primary shrink-0" type="submit" { "Use this link" }
-                        }
-                    }
-                    @if let Some(ao3) = ao3.filter(|_| source.is_some_and(|s| !s.is_ao3())) {
-                        form method="post" action=(format!("/works/{work}/source")) {
-                            input type="hidden" name="url" value=(ao3.canonical_url());
-                            button class="btn" type="submit" { "Back to AO3" }
                         }
                     }
                 }

@@ -1,11 +1,15 @@
 """One-shot FanFicFare worker.
 
 Protocol (one story or series per process):
-  stdin : a JSON object  {"op", "url", "existing", "workdir", "personal_ini", "browser"}
-          (the last one is optional)
+  stdin : a JSON object  {"op", "url", "existing", "workdir", "personal_ini", "browser",
+          "tag_lists"} (the last two are optional)
           `op` is "download" (the default) or "list_series".
           `browser` {"url", "timeout_ms"} sends every request FanFicFare makes through
-          fanfold-browser (see install_browser_fetcher), which keeps the only cookies.
+          fanfold-browser (see install_browser_fetcher), which keeps the only cookies. The
+          Rust side sends it only for a site that needs it (its site profiles, sites.rs).
+          `tag_lists` [[list, kind], ...] says which of FanFicFare's metadata lists hold which
+          kind of tag on the site; without it, TAG_LISTS (AO3's). Nothing here names a site
+          but AO3, whose pages the page guard knows.
   stdout: FanFicFare's own chatter is captured; the LAST line printed is a JSON
           object, either
             {"status": "ok", "path", "title", "changed", "metadata", "log"}
@@ -520,6 +524,7 @@ class Request:
     existing: str | None = None
     personal_ini: str | None = None
     browser: BrowserService | None = None
+    tag_lists: tuple[tuple[str, str], ...] | None = None
 
 
 OPS = ("download", "list_series")
@@ -554,6 +559,15 @@ def parse_request(raw: object) -> Request:
         if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or timeout_ms <= 0:
             raise bad("'browser.timeout_ms' must be a positive integer")
         browser = BrowserService(url=str(string(spec, "url", required=True)), timeout_ms=timeout_ms)
+    tag_lists = None
+    lists = raw.get("tag_lists")
+    if lists is not None:
+        pairs = []
+        for pair in lists if isinstance(lists, list) else [None]:
+            if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(p, str) and p for p in pair)):
+                raise bad("'tag_lists' must be a list of [list, kind] pairs of non-empty strings")
+            pairs.append((pair[0], pair[1]))
+        tag_lists = tuple(pairs)
     return Request(
         op=str(op),
         url=str(string(raw, "url", required=True)),
@@ -561,6 +575,7 @@ def parse_request(raw: object) -> Request:
         existing=string(raw, "existing"),
         personal_ini=string(raw, "personal_ini"),
         browser=browser,
+        tag_lists=tag_lists,
     )
 
 
@@ -583,10 +598,6 @@ TAG_LISTS = (
     ("characters", "character"),
     ("freeformtags", "freeform"),
 )
-# Wattpad has one kind of tag, which FanFicFare calls "genre": they are free-form tags. (Not
-# for AO3, where FanFicFare also copies the free-form tags into "genre".)
-WATTPAD_TAG_LISTS = (("genre", "freeform"),)
-WATTPAD_DOMAIN = "www.wattpad.com"
 SERIES_SLOTS = 10
 AO3_ID = re.compile(r"/(works|series|chapters|users|pseuds)/([^/?#]+)")
 
@@ -617,8 +628,11 @@ def json_safe(value: object) -> object:
     return json.loads(json.dumps(value, default=str))
 
 
-def work_metadata(adapter: BaseSiteAdapter) -> dict[str, object]:
-    """What FanFicFare learned about the work, in the shape the Rust side records."""
+def work_metadata(
+    adapter: BaseSiteAdapter, tag_lists: tuple[tuple[str, str], ...] | None = None
+) -> dict[str, object]:
+    """What FanFicFare learned about the work, in the shape the Rust side records; its tags
+    read from `tag_lists` (the request's), else TAG_LISTS."""
     story = adapter.story
 
     def text(key: str) -> str:
@@ -633,7 +647,7 @@ def work_metadata(adapter: BaseSiteAdapter) -> dict[str, object]:
         found = ids_in(urls[i] if i < len(urls) else "")
         authors.append({"user": found.get("users", name), "pseud": found.get("pseuds", name)})
 
-    lists = WATTPAD_TAG_LISTS if adapter.getSiteDomain() == WATTPAD_DOMAIN else TAG_LISTS
+    lists = tag_lists or TAG_LISTS
     tags = [{"kind": kind, "name": name} for key, kind in lists for name in listed(key)]
 
     series = []
@@ -750,11 +764,10 @@ def build_options(request: Request, existing: str | None, target: str) -> Values
     argv = ["--non-interactive", "-f", "epub"]
     if request.personal_ini:
         argv += ["-c", request.personal_ini]
-    if request.browser and is_ao3_page(request.url):
+    if request.browser:
         # FanFicFare's own switch for its browser fetcher, which install_browser_fetcher
-        # points at fanfold-browser. Only for AO3, which needs it (Cloudflare, its bot
-        # filter) and which the service is limited to; a copy elsewhere (Wattpad's JSON API)
-        # is fetched over plain HTTP.
+        # points at fanfold-browser. The Rust side sends a browser only for the sites that
+        # need it (AO3: Cloudflare, its bot filter); others are fetched over plain HTTP.
         argv += ["-o", "use_camoufox=true"]
     if existing:
         argv += ["-u"]
@@ -945,7 +958,7 @@ def download(request: Request, buffer: io.StringIO, capture: AdapterCapture) -> 
     metadata = None
     if capture.adapter is not None:
         try:
-            metadata = work_metadata(capture.adapter)
+            metadata = work_metadata(capture.adapter, request.tag_lists)
         except Exception:  # noqa: BLE001 - the book matters more than its details
             print("could not read the work's details:\n" + traceback.format_exc(), file=buffer)
     title = epub_title(out_path)

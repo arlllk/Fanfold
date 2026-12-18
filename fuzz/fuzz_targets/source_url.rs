@@ -1,12 +1,8 @@
-//! Any string: parsing never panics; an accepted Wattpad link names a story whose canonical
-//! URL parses back to it, an accepted AO3 link is a work link, and a source's canonical URL
-//! parses back to the same source.
+//! Any string: parsing never panics; an accepted link names a page in its site's canonical
+//! form, whose URL parses back to the same source; an AO3 source is an AO3 work link.
 #![no_main]
 
-use fanfold_domain::{
-    source::{Source, parse_source_url, parse_wattpad_url},
-    work::parse_work_url,
-};
+use fanfold_domain::{source::parse_source_url, work::parse_work_url};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -14,16 +10,13 @@ fuzz_target!(|data: &[u8]| {
     let Ok(source) = parse_source_url(&input) else {
         return;
     };
-    match source {
-        Source::Wattpad(story) => {
-            assert_eq!(parse_wattpad_url(&story.canonical_url()), Ok(story));
-            assert!(story.get() > 0 && i64::try_from(story.get()).is_ok());
-        }
-        Source::Ao3(work) => assert_eq!(parse_work_url(&input), Ok(work)),
+    assert!(source.site().site().is_page_id(source.site_id()));
+    if let Some(work) = source.ao3() {
+        assert_eq!(parse_work_url(&input), Ok(work));
     }
-    assert_eq!(parse_source_url(&source.url()), Ok(source));
+    assert_eq!(parse_source_url(&source.url()), Ok(source.clone()));
     assert_eq!(
-        Source::from_parts(source.site(), &source.site_id()),
+        fanfold_domain::source::Source::from_parts(source.site().key(), source.site_id()),
         Some(source)
     );
 });

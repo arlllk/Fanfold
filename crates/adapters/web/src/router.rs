@@ -39,8 +39,8 @@ use fanfold_app::{
 };
 use fanfold_domain::{
     job::{Job, JobId, Target},
-    source::Source,
-    work::{Ao3WorkId, SeriesId, WorkId},
+    site::SITES,
+    work::{SeriesId, WorkId},
 };
 use maud::Markup;
 use tokio_stream::{
@@ -560,29 +560,18 @@ async fn book_inner(
         .await
         .map_err(|e| internal(&e))?
         .map(|(source, _)| source);
-    let ao3 = ao3_of(deps, work).await?;
+    let links = deps.links.sources(work).await.map_err(|e| internal(&e))?;
     let model = library::BookModel {
         now: deps.clock.now(),
         site: deps.site.site_status(),
         entry,
         state,
         source,
-        ao3,
+        links,
         moon_reader: deps.moon_reader,
     };
     let notice = Notice::from_query(&query_pairs(query));
     Ok(respond(headers, &library::book_screen(&model, url), notice))
-}
-
-/// The work's page on AO3, when it has one.
-async fn ao3_of(deps: &WebDeps, work: WorkId) -> Result<Option<Ao3WorkId>, ProblemDetails> {
-    Ok(deps
-        .links
-        .sources(work)
-        .await
-        .map_err(|e| internal(&e))?
-        .into_iter()
-        .find_map(Source::ao3))
 }
 
 async fn job_page(
@@ -731,9 +720,12 @@ async fn change_source(
     let url = forms::first(&pairs, "url").unwrap_or_default();
     match deps.library.change_source(work, url).await {
         Ok(done) => Redirect::to(&format!(
-            "/library/{work}?source={}&wattpad={}&changed={}",
+            "/library/{work}?source={}&site={}&changed={}",
             done.job,
-            u8::from(!done.source.is_ao3()),
+            SITES
+                .iter()
+                .position(|s| *s == done.source.site())
+                .unwrap_or(usize::MAX),
             u8::from(done.changed)
         ))
         .into_response(),
@@ -743,6 +735,26 @@ async fn change_source(
             }
             problem_response(&headers, ProblemDetails::from(&e))
         }
+    }
+}
+
+/// "Check for updates": queue a download of the work, from wherever it downloads from.
+async fn check_work(
+    State(deps): State<Deps>,
+    headers: HeaderMap,
+    Path(raw): Path<String>,
+) -> Response {
+    let Some(work) = parse_ao3_id(&raw).and_then(WorkId::new) else {
+        return problem_response(&headers, invalid_id("work"));
+    };
+    match deps.admin.check_work(work).await {
+        Ok(fanfold_app::ports::EnqueueOutcome::Created(job)) => {
+            Redirect::to(&format!("/library/{work}?added={}", job.id)).into_response()
+        }
+        Ok(fanfold_app::ports::EnqueueOutcome::AlreadyActive(id)) => {
+            Redirect::to(&format!("/library/{work}?queued={id}")).into_response()
+        }
+        Err(e) => problem_response(&headers, admin_problem(&e)),
     }
 }
 
@@ -975,6 +987,7 @@ pub fn ui_router(deps: Deps) -> Router {
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/works/{id}/delete", post(delete_work))
         .route("/works/{id}/source", post(change_source))
+        .route("/works/{id}/check", post(check_work))
         .route("/series/{id}/delete", post(delete_series))
         .route("/events", get(events))
         .route("/static/{*path}", get(asset))
