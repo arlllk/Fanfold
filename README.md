@@ -133,8 +133,10 @@ password = { file = "/run/secrets/x" } # a file (a trailing newline is ignored)
 | `[sites.<site>]` | `enabled` (`true`), `fanficfare` (`""`) | Per site works are downloaded from (`ao3`, `wattpad`): `enabled = false` refuses its links and stops its downloads; `fanficfare` adds FanFicFare settings (ini lines, no `[section]`) to the site's section. See [Sites](#sites). |
 | `[discord]` | `webhook`, `failures_webhook`, `ui_url` | Optional. Rich messages for new books, new chapters and followed series go to `webhook`; failures (gave up, a site unhealthy, a site back) only to `failures_webhook`, if set (a muted channel works well). `ui_url` links each message to its job. |
 
-Logs go to standard output. `RUST_LOG=debug` raises the detail and `FANFOLD_LOG_FORMAT=json`
-switches to JSON lines.
+Logs go to standard output: what started (version, sites, mail, Discord), every job's progress
+(`job=12 target=work 5`: where it downloads from, the result), retries as warnings, a job given
+up and a site that stopped answering as errors, and the site coming back. `RUST_LOG=debug` adds
+the downloader's own output; `FANFOLD_LOG_FORMAT=json` switches to JSON lines.
 
 ## Adding works
 

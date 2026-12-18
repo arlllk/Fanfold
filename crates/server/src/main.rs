@@ -97,7 +97,15 @@ async fn run() -> Result<(), StartupError> {
                 .recover()
                 .await
                 .map_err(|e| StartupError::Io(e.to_string()))?;
-            tracing::info!(concurrency = config.worker.concurrency, "worker started");
+            tracing::info!(
+                version = option_env!("FANFOLD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+                sites = %config.site_set().names(),
+                browser = config.downloader.browser.is_some(),
+                mail = config.mail.is_some(),
+                discord = config.discord.is_some(),
+                concurrency = config.worker.concurrency,
+                "fanfold started"
+            );
 
             let (stop, stopped) = watch::channel(false);
             let events = PgEvents::start(store.pool().clone(), stopped.clone()).await?;
