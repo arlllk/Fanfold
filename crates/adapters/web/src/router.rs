@@ -1023,7 +1023,7 @@ async fn metrics_endpoint(State(deps): State<Deps>) -> Response {
         &deps.stats.snapshot(),
         &deps.mail.snapshot(),
         &counts,
-        deps.site.site_status(),
+        &deps.site.site_status(),
         deps.version,
     );
     let mut response = (StatusCode::OK, body).into_response();

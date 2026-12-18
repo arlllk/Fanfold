@@ -15,6 +15,7 @@ use fanfold_app::{
 use fanfold_domain::{
     Timestamp,
     metadata::{Author, SeriesPart, Tag, TagKind, WorkFacts, WorkStats},
+    site::SiteRef,
     work::{SeriesId, WorkId},
 };
 
@@ -29,6 +30,7 @@ struct Book {
     complete: bool,
     language: &'static str,
     summary: &'static str,
+    sites: &'static [SiteRef],
 }
 
 const NONE: Book = Book {
@@ -42,6 +44,7 @@ const NONE: Book = Book {
     complete: true,
     language: "English",
     summary: "",
+    sites: &[SiteRef::AO3],
 };
 
 fn entry(b: &Book) -> LibraryEntry {
@@ -89,6 +92,7 @@ fn entry(b: &Book) -> LibraryEntry {
             .collect(),
         stats: WorkStats::default(),
         last_checked: None,
+        sites: b.sites.to_vec(),
     }
 }
 
@@ -139,6 +143,7 @@ fn build() -> Library {
             words: 40_000,
             rating: "Mature",
             language: "Español",
+            sites: &[SiteRef::WATTPAD],
             ..NONE
         },
         Book {
@@ -149,6 +154,7 @@ fn build() -> Library {
             series: Some("The Harbor Saga"),
             words: 300_000,
             rating: "Teen And Up Audiences",
+            sites: &[SiteRef::AO3, SiteRef::WATTPAD],
             ..NONE
         },
         Book {
@@ -303,6 +309,10 @@ fn filters_and_exclusions() {
         [2, 3]
     );
     assert_eq!(find(lib, "author:quillandink -is:wip"), [4]);
+    assert_eq!(sorted(find(lib, "site:wattpad")), [3, 4]);
+    assert_eq!(sorted(find(lib, "site:ao3")), [1, 2, 4, 5]);
+    assert_eq!(find(lib, "-site:ao3"), [3], "found only on Wattpad");
+    assert_eq!(sorted(find(lib, "site:ao3,wattpad")), [1, 2, 3, 4, 5]);
 }
 
 #[test]

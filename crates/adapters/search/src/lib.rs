@@ -141,6 +141,7 @@ struct BookFields {
     rating: Field,
     flags: Field,
     words: Field,
+    sites: Field,
 }
 
 impl BookFields {
@@ -169,6 +170,7 @@ impl BookFields {
         let rating = b.add_text_field("rating", STRING);
         let flags = b.add_text_field("flags", STRING);
         let words = b.add_u64_field("words", INDEXED | FAST);
+        let sites = b.add_text_field("sites", STRING);
         let schema = b.build();
         (
             schema,
@@ -178,6 +180,7 @@ impl BookFields {
                 rating,
                 flags,
                 words,
+                sites,
             },
         )
     }
@@ -239,6 +242,9 @@ impl BookFields {
             if f.restricted {
                 doc.add_text(self.flags, Flag::Restricted.code());
             }
+        }
+        for site in &e.sites {
+            doc.add_text(self.sites, site.key());
         }
         match e.complete() {
             Some(true) => doc.add_text(self.flags, Flag::Complete.code()),
@@ -625,6 +631,12 @@ impl Library {
                 Box::new(RangeQuery::new(bound(range.min), bound(range.max)))
             }
             Clause::Is(flag) => term_query(self.book_fields.flags, flag.code()),
+            Clause::Site(sites) => Box::new(BooleanQuery::union(
+                sites
+                    .iter()
+                    .map(|s| term_query(self.book_fields.sites, s.key()))
+                    .collect(),
+            )),
         }))
     }
 

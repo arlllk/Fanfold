@@ -19,7 +19,8 @@ use crate::{
 ///
 /// 2: nothing after the story: no "About this work" page (version 1 added one) and no
 /// FanFicFare update log (taken out).
-pub const FINISH_VERSION: u32 = 2;
+/// 3: the `fanfold:` properties (the work's id, the site and page it came from, its links).
+pub const FINISH_VERSION: u32 = 3;
 
 /// The marker in the package, as written.
 #[must_use]
@@ -164,6 +165,14 @@ pub fn additions(extras: &BookExtras, epub3: bool) -> Additions {
             "\t\t<meta refines=\"#{id}\" property=\"dcterms:identifier\">{}</meta>",
             esc(&series.id.canonical_url())
         );
+    }
+
+    // Fanfold's own: the work, wherever it came from.
+    meta(&mut m, epub3, "fanfold:work-id", &metadata.work.to_string());
+    meta(&mut m, epub3, "fanfold:site", extras.source.site().key());
+    meta(&mut m, epub3, "fanfold:source", &extras.source.url());
+    for link in &extras.links {
+        meta(&mut m, epub3, "fanfold:link", &link.url());
     }
 
     // The same facts, one property each, for software.

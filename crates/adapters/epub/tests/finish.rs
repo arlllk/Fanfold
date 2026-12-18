@@ -73,8 +73,13 @@ fn extras() -> BookExtras {
     };
     let mut metadata = metadata;
     metadata.tags.push(fluff);
+    let ao3 = fanfold_domain::work::Ao3WorkId::new(metadata.work.get()).unwrap();
+    let story =
+        fanfold_domain::source::Source::new(fanfold_domain::site::SiteRef::WATTPAD, "77").unwrap();
     BookExtras {
-        ao3: Some(fanfold_domain::work::Ao3WorkId::new(metadata.work.get()).unwrap()),
+        ao3: Some(ao3),
+        source: story.clone(),
+        links: vec![fanfold_domain::source::Source::from_ao3(ao3), story],
         metadata,
         history: vec![first, second],
         main_series: None,
@@ -198,6 +203,13 @@ async fn a_downloaded_book_gets_metadata_and_a_cover_and_nothing_after_the_story
         "properties=\"cover-image\"",
         "<dc:date>2026-10-08</dc:date>",
         "ao3: https://github.com/arlllk/Fanfold",
+        "fanfold: https://github.com/arlllk/Fanfold/blob/main/docs/epub-metadata.md#fanfold-",
+        "<meta property=\"fanfold:work-id\">10000001</meta>",
+        "<meta property=\"fanfold:site\">wattpad</meta>",
+        "<meta property=\"fanfold:source\">https://www.wattpad.com/story/77</meta>",
+        "<meta property=\"fanfold:link\">https://archiveofourown.org/works/10000001</meta>",
+        "<meta property=\"fanfold:link\">https://www.wattpad.com/story/77</meta>",
+        "<meta property=\"ao3:work-id\">10000001</meta>",
     ] {
         assert!(opf.contains(expected), "{expected}\n{opf}");
     }
@@ -273,6 +285,7 @@ async fn an_epub2_book_gets_only_what_epub2_allows() {
         "<dc:subject>Fandom: Original Work</dc:subject>",
         "<meta name=\"calibre:series\" content=\"The Harbor Saga\"/>",
         "<meta name=\"ao3:words\" content=\"120000\"/>",
+        "<meta name=\"fanfold:site\" content=\"wattpad\"/>",
         "<meta name=\"cover\" content=\"fanfold-cover-image\"/>",
         "href=\"OEBPS/fanfold_cover.png\" media-type=\"image/png\"/>",
     ] {
@@ -338,7 +351,10 @@ fn as_finished_by_version_1(path: &Path) {
     let swap = |name: &str, text: String| -> (String, String) { (name.to_owned(), text) };
     let opf = book
         .text("content.opf")
-        .replace("content=\"2\"/>", "content=\"1\"/>")
+        .replace(
+            &format!("content=\"{}\"/>", fanfold_adapter_epub::book::FINISH_VERSION),
+            "content=\"1\"/>",
+        )
         .replace(
             "</manifest>",
             "\t<item id=\"fanfold-about\" href=\"OEBPS/fanfold_about.xhtml\" media-type=\"application/xhtml+xml\"/>\n\t</manifest>",

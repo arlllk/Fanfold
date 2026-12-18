@@ -115,6 +115,19 @@ async fn metadata_store_contract() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL (TEST_DATABASE_URL)"]
+async fn claims_pass_over_paused_sites() {
+    fanfold_testkit::contracts::claim_by_site(|| async {
+        let store = Arc::new(fresh_store().await);
+        (
+            Arc::<PgStore>::clone(&store) as Arc<dyn fanfold_app::ports::JobRepository>,
+            store as Arc<dyn fanfold_app::ports::WorkLinks>,
+        )
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (TEST_DATABASE_URL)"]
 async fn work_links_contract() {
     fanfold_testkit::contracts::work_links(|| async {
         Arc::new(fresh_store().await) as Arc<dyn fanfold_app::ports::WorkLinks>

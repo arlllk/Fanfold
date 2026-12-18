@@ -48,9 +48,13 @@ const POLICY: RetryPolicy = RetryPolicy {
 
 struct FixedSite(Mutex<SiteStatus>);
 
+/// AO3 as set; Wattpad always well.
 impl SiteStatusSource for FixedSite {
-    fn site_status(&self) -> SiteStatus {
-        *self.0.lock().unwrap()
+    fn site_status(&self) -> fanfold_app::ports::SitesHealth {
+        fanfold_app::ports::SitesHealth::new(vec![
+            (fanfold_domain::site::SiteRef::AO3, *self.0.lock().unwrap()),
+            (fanfold_domain::site::SiteRef::WATTPAD, SiteStatus::Healthy),
+        ])
     }
 }
 
@@ -279,7 +283,7 @@ async fn an_empty_dashboard_invites_the_first_action() {
         "Nothing needs attention.",
         "No downloads are running or waiting.",
         "Paste an AO3 link above",
-        "AO3 reachable",
+        "AO3 and Wattpad reachable",
     ] {
         assert!(reply.body.contains(text), "missing {text:?}");
     }

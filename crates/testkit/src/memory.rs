@@ -30,6 +30,7 @@ use fanfold_domain::{
         Author, Changes, FollowSource, SeriesFacts, SeriesMetadata, SeriesPart, Tag, WorkFacts,
         WorkMetadata, WorkState, WorkStats, WorkVersionChanges, plan_work_update,
     },
+    site::SiteRef,
     source::{Source, SourceRecord},
     timestamp,
     work::{Ao3WorkId, FIRST_ALLOCATED, SeriesId, WorkId},
@@ -336,12 +337,21 @@ impl JobRepository for InMemoryJobs {
         Ok(EnqueueOutcome::Created(job))
     }
 
-    async fn claim_next(&self, now: Timestamp) -> Result<Option<Job>, RepoError> {
+    async fn claim_next_except(
+        &self,
+        now: Timestamp,
+        paused: &[SiteRef],
+    ) -> Result<Option<Job>, RepoError> {
         let mut state = self.state()?;
         let due = state
             .jobs
             .values()
             .filter(|j| j.state == JobState::Queued && j.next_attempt_at <= now)
+            .filter(|j| {
+                state
+                    .site_of(j.target)
+                    .is_none_or(|site| !paused.contains(&site))
+            })
             .min_by_key(|j| (j.next_attempt_at, j.id))
             .map(|j| j.id);
         let Some(id) = due else { return Ok(None) };
@@ -498,6 +508,23 @@ impl BookCatalog for InMemoryJobs {
 }
 
 impl JobsState {
+    /// The site a job fetches from: AO3 for a series, else the work's download source
+    /// (the chosen one, else its first link).
+    fn site_of(&self, target: Target) -> Option<SiteRef> {
+        match target {
+            Target::Series(_) => Some(SiteRef::AO3),
+            Target::Work(work) => self.preferred.get(&work).map_or_else(
+                || {
+                    self.links
+                        .iter()
+                        .find(|(_, w)| *w == work)
+                        .map(|(s, _)| s.site())
+                },
+                |chosen| Some(chosen.source.site()),
+            ),
+        }
+    }
+
     fn work_for(&self, source: &Source) -> Option<WorkId> {
         self.links
             .iter()
@@ -594,6 +621,17 @@ fn library_entry(state: &JobsState, book: &BookRecord) -> LibraryEntry {
             })
             .unwrap_or_default(),
         last_checked: history.and_then(|h| h.last_checked),
+        sites: state
+            .links
+            .iter()
+            .filter(|(_, w)| *w == book.work)
+            .map(|(s, _)| s.site())
+            .fold(Vec::new(), |mut sites, site| {
+                if !sites.contains(&site) {
+                    sites.push(site);
+                }
+                sites
+            }),
     }
 }
 
@@ -641,6 +679,7 @@ impl LibraryCatalog for InMemoryJobs {
             parts.push(as_i64(s.versions.len()));
             parts.push(i64::from(s.followed.is_some()));
         }
+        parts.push(as_i64(state.links.len()));
         Ok(LibraryRevision(parts))
     }
 

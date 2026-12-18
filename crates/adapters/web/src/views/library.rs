@@ -8,7 +8,7 @@
 
 use fanfold_app::{
     browse::{BookList, Facets, Group, GroupKind, LibrarySort, LibraryTotals, SeriesView},
-    ports::{LibraryEntry, SiteStatus, Suggestion, SuggestionKind},
+    ports::{LibraryEntry, SitesHealth, Suggestion, SuggestionKind},
     search::{Clause, Flag, Rating, SearchQuery, TextField, Token, WordRange},
 };
 use fanfold_domain::{
@@ -61,7 +61,7 @@ impl Tab {
 #[derive(Debug)]
 pub struct LibraryFrame {
     pub now: Timestamp,
-    pub site: SiteStatus,
+    pub site: SitesHealth,
     pub tab: Tab,
     pub query: SearchQuery,
     pub totals: LibraryTotals,
@@ -188,7 +188,7 @@ const SORT_LABELS: [(LibrarySort, &str); 5] = [
 fn library_above(f: &LibraryFrame, sort: Option<LibrarySort>) -> Markup {
     let path = f.tab.path();
     html! {
-        (bar(f.site, f.now, None))
+        (bar(&f.site, f.now, None))
         div class="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1" {
             h1 class="lib-title display text-4xl font-semibold" { "Library" }
             p class="lib-stats flex gap-4 text-sm text-muted [&_strong]:text-ink [&_strong]:tabular-nums" {
@@ -347,6 +347,10 @@ fn token_label(t: &Token) -> Markup {
             }
             Clause::WordCount(range) => { (range_label(*range)) }
             Clause::Is(flag) => { (flag_label(*flag)) }
+            Clause::Site(sites) => {
+                span class="text-muted" { "On " }
+                (sites.iter().map(|s| s.name()).collect::<Vec<_>>().join(" or "))
+            }
         }
     }
 }
@@ -762,7 +766,7 @@ fn library_screen<'a>(
         nav: Nav::Library,
         url,
         job: None,
-        site: f.site,
+        site: f.site.clone(),
         now: f.now,
         above: library_above(f, sort),
         content,
@@ -899,7 +903,7 @@ pub fn groups_screen<'a>(m: &GroupsModel, url: &'a str) -> Screen<'a> {
 #[derive(Debug)]
 pub struct SeriesModel {
     pub now: Timestamp,
-    pub site: SiteStatus,
+    pub site: SitesHealth,
     pub series: SeriesView,
 }
 
@@ -986,9 +990,9 @@ pub fn series_screen<'a>(m: &'a SeriesModel, url: &'a str) -> Screen<'a> {
         nav: Nav::Library,
         url,
         job: None,
-        site: m.site,
+        site: m.site.clone(),
         now: m.now,
-        above: bar(m.site, m.now, None),
+        above: bar(&m.site, m.now, None),
         content: series_content(m),
         partials: Vec::new(),
     }
@@ -999,7 +1003,7 @@ pub fn series_screen<'a>(m: &'a SeriesModel, url: &'a str) -> Screen<'a> {
 #[derive(Debug)]
 pub struct BookModel {
     pub now: Timestamp,
-    pub site: SiteStatus,
+    pub site: SitesHealth,
     pub entry: LibraryEntry,
     /// Everything recorded about the work (all its tags, its chapters).
     pub state: Option<WorkState>,
@@ -1274,9 +1278,9 @@ pub fn book_screen<'a>(m: &'a BookModel, url: &'a str) -> Screen<'a> {
         nav: Nav::Library,
         url,
         job: None,
-        site: m.site,
+        site: m.site.clone(),
         now: m.now,
-        above: bar(m.site, m.now, None),
+        above: bar(&m.site, m.now, None),
         content: book_content(m),
         partials: Vec::new(),
     }

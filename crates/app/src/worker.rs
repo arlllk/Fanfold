@@ -1,6 +1,7 @@
 //! Use case: take one due job, download it, publish it, record the outcome.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -12,7 +13,7 @@ use fanfold_domain::{
     library::{series_book_path, series_folder, single_book_path},
     metadata::FollowSource,
     retry::RetryPolicy,
-    site::SiteSet,
+    site::{SITES, SiteRef, SiteSet},
     source::Source,
     work::{SeriesId, WorkId},
 };
@@ -24,7 +25,7 @@ use crate::{
         BookCatalog, BookExtras, BookFinisher, BookRecord, Clock, DownloadDetails, DownloadError,
         DownloadRequest, DownloadedBook, Downloader, EnqueueOutcome, Jitter, JobRepository,
         LibraryStore, LogEntry, LogLevel, MetadataStore, Notifier, NotifyEvent, SiteStatus,
-        SiteStatusSource, WorkLinks,
+        SiteStatusSource, SitesHealth, WorkLinks,
     },
     stats::WorkerStats,
 };
@@ -69,7 +70,8 @@ pub enum Outcome {
 pub enum Tick {
     /// Nothing due.
     Idle,
-    /// The circuit breaker is open; the queue is deliberately not being drained.
+    /// A site's circuit breaker is open and nothing from the other sites is due: the
+    /// queue is deliberately not being drained.
     BreakerOpen,
     Processed {
         job: JobId,
@@ -80,10 +82,9 @@ pub enum Tick {
 pub struct Worker {
     ports: Ports,
     retry: RetryPolicy,
-    breaker: Mutex<CircuitBreaker>,
+    /// Each site's breaker: one site's trouble pauses only its own downloads.
+    breakers: Mutex<BTreeMap<SiteRef, SiteBreaker>>,
     stats: Arc<WorkerStats>,
-    /// When the current site trouble began (the breaker tripped), for the recovery notice.
-    down_since: Mutex<Option<fanfold_domain::Timestamp>>,
     /// The sites downloads may come from.
     sites: SiteSet,
 }
@@ -94,6 +95,14 @@ impl fmt::Debug for Worker {
             .field("retry", &self.retry)
             .finish_non_exhaustive()
     }
+}
+
+/// A site's circuit breaker, and when its current trouble began (it tripped), for the
+/// recovery notice.
+#[derive(Debug, Clone)]
+struct SiteBreaker {
+    breaker: CircuitBreaker,
+    down_since: Option<fanfold_domain::Timestamp>,
 }
 
 /// A finished download that has been published to the library.
@@ -181,9 +190,19 @@ impl Worker {
         Self {
             ports,
             retry: config.retry,
-            breaker: Mutex::new(CircuitBreaker::new(config.breaker)),
+            breakers: Mutex::new(
+                SITES
+                    .iter()
+                    .map(|site| {
+                        let breaker = SiteBreaker {
+                            breaker: CircuitBreaker::new(config.breaker),
+                            down_since: None,
+                        };
+                        (*site, breaker)
+                    })
+                    .collect(),
+            ),
             stats: Arc::new(WorkerStats::new()),
-            down_since: Mutex::new(None),
             sites: SiteSet::all(),
         }
     }
@@ -202,9 +221,31 @@ impl Worker {
         Arc::clone(&self.stats)
     }
 
-    fn breaker(&self) -> MutexGuard<'_, CircuitBreaker> {
+    fn breakers(&self) -> MutexGuard<'_, BTreeMap<SiteRef, SiteBreaker>> {
         // A poisoned breaker is still a valid state machine; keep going.
-        self.breaker.lock().unwrap_or_else(PoisonError::into_inner)
+        self.breakers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Change `site`'s breaker (nothing, for a job with no site: a work with no link).
+    fn on_breaker(
+        &self,
+        site: Option<SiteRef>,
+        change: impl FnOnce(&mut SiteBreaker) -> BreakerEvent,
+    ) -> BreakerEvent {
+        site.and_then(|site| self.breakers().get_mut(&site).map(change))
+            .unwrap_or(BreakerEvent::Unchanged)
+    }
+
+    /// The site a job fetches from: AO3 for a series, else the work's download source.
+    async fn site_of(&self, target: Target) -> Option<SiteRef> {
+        match target {
+            Target::Series(_) => Some(SiteRef::AO3),
+            Target::Work(work) => download_source(self.ports.links.as_ref(), work)
+                .await
+                .ok()
+                .flatten()
+                .map(|(source, _)| source.site()),
+        }
     }
 
     /// Call once at startup: jobs left `Running` by a dead process go back to the queue.
@@ -222,21 +263,36 @@ impl Worker {
 
     pub async fn run_once(&self) -> Result<Tick, AppError> {
         let now = self.ports.clock.now();
-        if !self.breaker().permits(now) {
+        let paused: Vec<SiteRef> = {
+            let breakers = self.breakers();
+            self.sites
+                .iter()
+                .filter(|site| breakers.get(site).is_some_and(|b| !b.breaker.permits(now)))
+                .collect()
+        };
+        if paused.len() == self.sites.iter().count() {
             return Ok(Tick::BreakerOpen);
         }
-        let Some(mut job) = self.ports.jobs.claim_next(now).await? else {
-            return Ok(Tick::Idle);
+        let Some(mut job) = self.ports.jobs.claim_next_except(now, &paused).await? else {
+            return Ok(if paused.is_empty() {
+                Tick::Idle
+            } else {
+                Tick::BreakerOpen
+            });
         };
-        self.breaker().begin(now);
-        let outcome = self.process(&mut job).await?;
+        let site = self.site_of(job.target).await;
+        self.on_breaker(site, |b| {
+            b.breaker.begin(now);
+            BreakerEvent::Unchanged
+        });
+        let outcome = self.process(&mut job, site).await?;
         Ok(Tick::Processed {
             job: job.id,
             outcome,
         })
     }
 
-    async fn process(&self, job: &mut Job) -> Result<Outcome, AppError> {
+    async fn process(&self, job: &mut Job, site: Option<SiteRef>) -> Result<Outcome, AppError> {
         self.log(
             job,
             LogLevel::Info,
@@ -252,16 +308,16 @@ impl Worker {
                 let result = self.download_and_publish(job, work).await;
                 let took = fanfold_domain::timestamp::since(self.ports.clock.now(), started);
                 match result {
-                    Ok(done) => self.on_success(job, work, done, took).await,
-                    Err(err) => self.on_failure(job, err, took).await,
+                    Ok(done) => self.on_success(job, site, work, done, took).await,
+                    Err(err) => self.on_failure(job, site, err, took).await,
                 }
             }
             Target::Series(series) => {
                 let result = self.list_and_queue(job, series).await;
                 let took = fanfold_domain::timestamp::since(self.ports.clock.now(), started);
                 match result {
-                    Ok(listed) => self.on_listed(job, listed).await,
-                    Err(err) => self.on_failure(job, err, took).await,
+                    Ok(listed) => self.on_listed(job, site, listed).await,
+                    Err(err) => self.on_failure(job, site, err, took).await,
                 }
             }
         }
@@ -341,7 +397,7 @@ impl Worker {
                 }
             },
         };
-        self.finish_book(job, &book, refresh).await;
+        self.finish_book(job, &book, &source, refresh).await;
         let published = self.ports.library.publish(&book.path, &file_name).await;
         // Scratch space goes whether or not publishing worked: a failed publish is
         // retried with a fresh download.
@@ -436,7 +492,7 @@ impl Worker {
     /// without them is still a good book, so a failure is logged and the book published as
     /// downloaded.
     /// `refresh`: the chapters did not change, only Fanfold's additions are renewed.
-    async fn finish_book(&self, job: &Job, book: &DownloadedBook, refresh: bool) {
+    async fn finish_book(&self, job: &Job, book: &DownloadedBook, source: &Source, refresh: bool) {
         let Some(metadata) = &book.metadata else {
             return;
         };
@@ -464,16 +520,18 @@ impl Worker {
             .await
             .ok()
             .and_then(|followed| followed.first().copied());
-        let ao3 = match self.ports.links.sources(metadata.work).await {
-            Ok(sources) => sources.iter().find_map(Source::ao3),
+        let links = match self.ports.links.sources(metadata.work).await {
+            Ok(links) => links,
             Err(e) => {
                 tracing::warn!(error = %e, "cannot read the work's links for the book");
-                None
+                vec![source.clone()]
             }
         };
         let extras = BookExtras {
             metadata: metadata.clone(),
-            ao3,
+            ao3: links.iter().find_map(Source::ao3),
+            source: source.clone(),
+            links,
             history,
             main_series,
             fetched_at: self.ports.clock.now(),
@@ -601,8 +659,13 @@ impl Worker {
         Ok(listed)
     }
 
-    async fn on_listed(&self, job: &mut Job, listed: Listed) -> Result<Outcome, AppError> {
-        let event = self.breaker().record_success();
+    async fn on_listed(
+        &self,
+        job: &mut Job,
+        site: Option<SiteRef>,
+        listed: Listed,
+    ) -> Result<Outcome, AppError> {
+        let event = self.on_breaker(site, |b| b.breaker.record_success());
         job.succeed(self.ports.clock.now())?;
         self.ports.jobs.save(job).await?;
         let line = format!(
@@ -621,7 +684,7 @@ impl Worker {
             .await;
         }
         if event == BreakerEvent::Recovered {
-            self.announce_recovery().await;
+            self.announce_recovery(site).await;
         }
         Ok(Outcome::Succeeded)
     }
@@ -629,11 +692,12 @@ impl Worker {
     async fn on_success(
         &self,
         job: &mut Job,
+        site: Option<SiteRef>,
         work: WorkId,
         done: Published,
         took: std::time::Duration,
     ) -> Result<Outcome, AppError> {
-        let event = self.breaker().record_success();
+        let event = self.on_breaker(site, |b| b.breaker.record_success());
         self.stats
             .record_success(done.updated, done.changed, took, self.ports.clock.now());
         self.keep_output(job, LogLevel::Info, &done.log).await;
@@ -661,7 +725,7 @@ impl Worker {
             self.log(job, LogLevel::Info, line).await;
         }
         if event == BreakerEvent::Recovered {
-            self.announce_recovery().await;
+            self.announce_recovery(site).await;
         }
         Ok(Outcome::Succeeded)
     }
@@ -669,16 +733,19 @@ impl Worker {
     async fn on_failure(
         &self,
         job: &mut Job,
+        site: Option<SiteRef>,
         err: DownloadError,
         took: std::time::Duration,
     ) -> Result<Outcome, AppError> {
         let now = self.ports.clock.now();
-        let event = if err.kind.is_site_wide() {
-            self.breaker().record_failure(now)
-        } else {
-            // The site answered (e.g. "no such work"): it is healthy.
-            self.breaker().record_success()
-        };
+        let event = self.on_breaker(site, |b| {
+            if err.kind.is_site_wide() {
+                b.breaker.record_failure(now)
+            } else {
+                // The site answered (e.g. "no such work"): it is healthy.
+                b.breaker.record_success()
+            }
+        });
         self.keep_output(job, LogLevel::Warn, &err.log).await;
         let resolution = job.fail(
             now,
@@ -697,9 +764,10 @@ impl Worker {
             Resolution::GaveUp => format!("failed ({}): {}; giving up", err.kind, err.message),
         };
         self.log(job, LogLevel::Error, line).await;
-        if event == BreakerEvent::Tripped {
+        if let (BreakerEvent::Tripped, Some(site)) = (event, site) {
             self.stats.record_breaker_trip();
-            self.announce_degraded(err.kind, &err.message, now).await;
+            self.announce_degraded(site, err.kind, &err.message, now)
+                .await;
         }
         if resolution == Resolution::GaveUp {
             let title = self.target_name(job.target).await;
@@ -717,7 +785,7 @@ impl Worker {
             .await;
         }
         if event == BreakerEvent::Recovered {
-            self.announce_recovery().await;
+            self.announce_recovery(site).await;
         }
         Ok(Outcome::Failed(resolution))
     }
@@ -767,18 +835,18 @@ impl Worker {
 
     async fn announce_degraded(
         &self,
+        site: SiteRef,
         kind: FailureKind,
         message: &str,
         now: fanfold_domain::Timestamp,
     ) {
         use fanfold_domain::breaker::BreakerState;
-        self.down_since
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert(now);
-        let state = self.breaker().state();
+        let state = self.breakers().get_mut(&site).map(|b| {
+            b.down_since.get_or_insert(now);
+            b.breaker.state()
+        });
         let retry_at = match state {
-            BreakerState::Open { until, .. } => until,
+            Some(BreakerState::Open { until, .. }) => until,
             _ => now,
         };
         let waiting = self
@@ -789,6 +857,7 @@ impl Worker {
             .ok()
             .map(|c| c.queued + c.retrying);
         self.announce(&NotifyEvent::SiteDegraded {
+            site,
             kind,
             message: message.to_owned(),
             retry_at,
@@ -797,13 +866,14 @@ impl Worker {
         .await;
     }
 
-    async fn announce_recovery(&self) {
+    async fn announce_recovery(&self, site: Option<SiteRef>) {
+        let Some(site) = site else { return };
         let down_since = self
-            .down_since
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+            .breakers()
+            .get_mut(&site)
+            .and_then(|b| b.down_since.take());
         self.announce(&NotifyEvent::SiteRecovered {
+            site,
             down_since,
             at: self.ports.clock.now(),
         })
@@ -840,14 +910,23 @@ impl Worker {
 }
 
 impl SiteStatusSource for Worker {
-    fn site_status(&self) -> SiteStatus {
+    fn site_status(&self) -> SitesHealth {
         use fanfold_domain::breaker::BreakerState;
-        // Copy the state out so the lock is released before matching.
-        let state = self.breaker().state();
-        match state {
-            BreakerState::Closed { .. } => SiteStatus::Healthy,
-            BreakerState::Open { until, .. } => SiteStatus::Degraded { retry_at: until },
-            BreakerState::HalfOpen { .. } => SiteStatus::Probing,
-        }
+        let breakers = self.breakers();
+        SitesHealth::new(
+            self.sites
+                .iter()
+                .map(|site| {
+                    let status = match breakers.get(&site).map(|b| b.breaker.state()) {
+                        Some(BreakerState::Open { until, .. }) => {
+                            SiteStatus::Degraded { retry_at: until }
+                        }
+                        Some(BreakerState::HalfOpen { .. }) => SiteStatus::Probing,
+                        Some(BreakerState::Closed { .. }) | None => SiteStatus::Healthy,
+                    };
+                    (site, status)
+                })
+                .collect(),
+        )
     }
 }

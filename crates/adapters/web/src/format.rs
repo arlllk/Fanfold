@@ -1,6 +1,7 @@
 //! Small pure helpers for presenting jobs, times and text.
 
-use fanfold_app::ports::SiteStatus;
+use fanfold_app::ports::{SiteStatus, SitesHealth};
+use fanfold_domain::site::{SiteRef, SiteSet};
 use fanfold_domain::{
     Timestamp,
     job::{Job, JobState},
@@ -112,23 +113,44 @@ pub fn first_line(text: &str) -> &str {
         .unwrap_or("")
 }
 
-/// Headline for the site-health pill: (css class, text).
+/// Headline for the site-health pill: (css class, text). Names every site when all are
+/// well, else only those in trouble (downloads from the others go on).
 #[must_use]
-pub fn site_summary(status: SiteStatus, now: Timestamp) -> (&'static str, String) {
-    match status {
-        SiteStatus::Healthy => ("ok", "AO3 reachable".to_owned()),
-        SiteStatus::Probing => ("warn", "Checking AO3…".to_owned()),
-        SiteStatus::Degraded { retry_at } if retry_at > now => (
-            "bad",
-            format!(
-                "AO3 is having trouble. Trying again {}",
-                relative(now, retry_at)
-            ),
-        ),
-        SiteStatus::Degraded { .. } => {
-            ("bad", "AO3 is having trouble. Trying again now".to_owned())
-        }
+pub fn site_summary(sites: &SitesHealth, now: Timestamp) -> (&'static str, String) {
+    let all: Vec<SiteRef> = sites.iter().map(|(site, _)| site).collect();
+    if all.is_empty() {
+        return ("warn", "Every site is turned off".to_owned());
     }
+    if sites.healthy() {
+        return ("ok", format!("{} reachable", SiteSet::only(&all).names()));
+    }
+    let mut class = "ok";
+    let mut texts = Vec::new();
+    for (site, status) in sites.iter() {
+        let name = site.name();
+        let text = match status {
+            SiteStatus::Healthy => continue,
+            SiteStatus::Probing => {
+                if class != "bad" {
+                    class = "warn";
+                }
+                format!("Checking {name}…")
+            }
+            SiteStatus::Degraded { retry_at } => {
+                class = "bad";
+                if retry_at > now {
+                    format!(
+                        "{name} is having trouble. Trying again {}",
+                        relative(now, retry_at)
+                    )
+                } else {
+                    format!("{name} is having trouble. Trying again now")
+                }
+            }
+        };
+        texts.push(text);
+    }
+    (class, texts.join(" · "))
 }
 
 // ----------------------------------------------------------------------- library
@@ -470,9 +492,9 @@ mod tests {
     #[test]
     fn a_retry_that_is_due_exactly_now_says_so() {
         let now = t(1_000);
-        let (_, text) = site_summary(SiteStatus::Degraded { retry_at: now }, now);
+        let (_, text) = site_summary(&ao3(SiteStatus::Degraded { retry_at: now }), now);
         assert_eq!(text, "AO3 is having trouble. Trying again now");
-        let (_, text) = site_summary(SiteStatus::Degraded { retry_at: t(1_001) }, now);
+        let (_, text) = site_summary(&ao3(SiteStatus::Degraded { retry_at: t(1_001) }), now);
         assert!(text.ends_with("any moment"), "{text}");
     }
 
@@ -497,24 +519,64 @@ mod tests {
         assert_eq!(first_line(""), "");
     }
 
+    fn ao3(status: SiteStatus) -> SitesHealth {
+        SitesHealth::new(vec![(SiteRef::AO3, status)])
+    }
+
     #[test]
     fn site_summaries() {
         let now = t(1_000);
         assert_eq!(
-            site_summary(SiteStatus::Healthy, now),
+            site_summary(&ao3(SiteStatus::Healthy), now),
             ("ok", "AO3 reachable".into())
         );
-        assert_eq!(site_summary(SiteStatus::Probing, now).0, "warn");
-        let (class, text) = site_summary(SiteStatus::Degraded { retry_at: t(1_240) }, now);
+        assert_eq!(site_summary(&ao3(SiteStatus::Probing), now).0, "warn");
+        let (class, text) = site_summary(&ao3(SiteStatus::Degraded { retry_at: t(1_240) }), now);
         assert_eq!(
             (class, text.as_str()),
             ("bad", "AO3 is having trouble. Trying again in 4 min")
         );
         assert!(
-            site_summary(SiteStatus::Degraded { retry_at: t(900) }, now)
+            site_summary(&ao3(SiteStatus::Degraded { retry_at: t(900) }), now)
                 .1
                 .ends_with("now")
         );
+    }
+
+    #[test]
+    fn each_site_is_summed_up_on_its_own() {
+        let now = t(1_000);
+        let all = SiteSet::all();
+        assert_eq!(
+            site_summary(&SitesHealth::uniform(&all, SiteStatus::Healthy), now),
+            ("ok", "AO3 and Wattpad reachable".into())
+        );
+        let one_down = SitesHealth::new(vec![
+            (SiteRef::AO3, SiteStatus::Healthy),
+            (
+                SiteRef::WATTPAD,
+                SiteStatus::Degraded { retry_at: t(1_240) },
+            ),
+        ]);
+        assert_eq!(
+            site_summary(&one_down, now),
+            (
+                "bad",
+                "Wattpad is having trouble. Trying again in 4 min".into()
+            )
+        );
+        let both = SitesHealth::new(vec![
+            (SiteRef::AO3, SiteStatus::Degraded { retry_at: t(900) }),
+            (SiteRef::WATTPAD, SiteStatus::Probing),
+        ]);
+        assert_eq!(
+            site_summary(&both, now),
+            (
+                "bad",
+                "AO3 is having trouble. Trying again now · Checking Wattpad…".into()
+            )
+        );
+        assert_eq!(site_summary(&SitesHealth::new(vec![]), now).0, "warn");
     }
 
     proptest! {

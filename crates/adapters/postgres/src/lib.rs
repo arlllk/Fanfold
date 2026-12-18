@@ -23,6 +23,7 @@ use fanfold_app::{
 use fanfold_domain::{
     Timestamp,
     job::{Job, JobId, JobSource, JobState, Target, TargetKind},
+    site::SiteRef,
     timestamp::{from_millis, to_millis},
     work::WorkId,
 };
@@ -194,15 +195,28 @@ impl JobRepository for PgStore {
         Err(RepoError::Backend("could not enqueue: contention".into()))
     }
 
-    async fn claim_next(&self, now: Timestamp) -> Result<Option<Job>, RepoError> {
+    async fn claim_next_except(
+        &self,
+        now: Timestamp,
+        paused: &[SiteRef],
+    ) -> Result<Option<Job>, RepoError> {
         let now_ms = to_millis(now);
+        let paused: Vec<&str> = paused.iter().map(|site| site.key()).collect();
+        // A job's site: AO3 for a series; for a work, its chosen source, else its first link.
+        // A work with no link has no site and is never passed over.
         let row = sqlx::query(concat!(
             "UPDATE jobs SET state = 'running', updated_at_ms = $1
              WHERE id = (
-                 SELECT id FROM jobs
-                 WHERE state = 'queued' AND next_attempt_at_ms <= $1
-                 ORDER BY next_attempt_at_ms, id
-                 FOR UPDATE SKIP LOCKED
+                 SELECT j.id FROM jobs j
+                 WHERE j.state = 'queued' AND j.next_attempt_at_ms <= $1
+                   AND (cardinality($2::text[]) = 0 OR COALESCE(
+                       CASE WHEN j.target_kind = 'series' THEN 'ao3' ELSE COALESCE(
+                           (SELECT s.site FROM work_sources s WHERE s.work_id = j.target_id),
+                           (SELECT l.site FROM work_links l WHERE l.work_id = j.target_id
+                            ORDER BY l.added_at_ms, l.site, l.site_id LIMIT 1)
+                       ) END, '') <> ALL($2::text[]))
+                 ORDER BY j.next_attempt_at_ms, j.id
+                 FOR UPDATE OF j SKIP LOCKED
                  LIMIT 1
              )
              RETURNING ",
@@ -210,6 +224,7 @@ impl JobRepository for PgStore {
             ""
         ))
         .bind(now_ms)
+        .bind(&paused)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| backend(&e))?;

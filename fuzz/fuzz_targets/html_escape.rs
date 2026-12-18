@@ -33,7 +33,10 @@ fn render(text: &str) -> Option<String> {
 
     let dash = DashboardModel {
         now,
-        site: SiteStatus::Healthy,
+        site: fanfold_app::ports::SitesHealth::uniform(
+            &fanfold_domain::site::SiteSet::all(),
+            SiteStatus::Healthy,
+        ),
         counts: JobCounts::default(),
         attention: vec![row.clone()],
         in_progress: Vec::new(),
@@ -42,7 +45,10 @@ fn render(text: &str) -> Option<String> {
     };
     let detail = JobModel {
         now,
-        site: SiteStatus::Healthy,
+        site: fanfold_app::ports::SitesHealth::uniform(
+            &fanfold_domain::site::SiteSet::all(),
+            SiteStatus::Healthy,
+        ),
         // The page's address goes into an attribute.
         page: Some(("AO3", text.to_owned())),
         book: Some(BookRecord {

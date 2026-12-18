@@ -830,6 +830,8 @@ async fn the_shelf_has_every_book_with_its_latest_metadata(store: &dyn LibraryFi
     assert_eq!(store.shelf().await.unwrap(), vec![], "an empty library");
 
     small_library(store).await;
+    known(store, 1).await;
+    store.link(work(1), &story(9), t(1)).await.unwrap();
     let shelf = store.shelf().await.unwrap();
     assert_eq!(
         shelf.iter().map(|e| e.book.work.get()).collect::<Vec<_>>(),
@@ -862,6 +864,11 @@ async fn the_shelf_has_every_book_with_its_latest_metadata(store: &dyn LibraryFi
     assert_eq!(alpha.series[0].name, "A Test Saga");
     assert_eq!(alpha.stats.kudos, Some(9), "the latest counters");
     assert_eq!(alpha.last_checked, Some(t(200)));
+    assert_eq!(
+        alpha.sites,
+        vec![SiteRef::AO3, SiteRef::WATTPAD],
+        "each site once, in the order linked"
+    );
 
     let beta = &shelf[1];
     assert_eq!(
@@ -940,6 +947,11 @@ async fn the_revision_moves_whenever_the_shelf_may_have_changed(store: &dyn Libr
     moved(store.revision().await.unwrap(), "a series listed");
     store.unfollow_series(series_id(5)).await.unwrap();
     moved(store.revision().await.unwrap(), "a series unfollowed");
+
+    known(store, 1).await;
+    moved(store.revision().await.unwrap(), "a link added");
+    store.link(work(1), &story(9), t(70)).await.unwrap();
+    moved(store.revision().await.unwrap(), "a link added");
 
     store.remove(work(1)).await.unwrap();
     moved(store.revision().await.unwrap(), "a book deleted");
@@ -1595,6 +1607,80 @@ async fn a_series_folder_is_chosen_once(store: &dyn MetadataStore) {
     );
 }
 
+/// `claim_next_except` passes over the jobs of paused sites: a series is AO3's, a work
+/// downloads from its chosen source, else its first link, and a work with no link is
+/// never passed over.
+pub async fn claim_by_site<F, Fut>(make: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = (Arc<dyn JobRepository>, Arc<dyn WorkLinks>)>,
+{
+    let (jobs, links) = make().await;
+    let on_ao3 = links
+        .work_for_or_create(&Source::from_ao3(ao3(1)), t(0))
+        .await
+        .unwrap();
+    let on_wattpad = links.work_for_or_create(&story(2), t(0)).await.unwrap();
+    // First on AO3, but chosen to download from Wattpad.
+    let moved = links
+        .work_for_or_create(&Source::from_ao3(ao3(3)), t(0))
+        .await
+        .unwrap();
+    links.link(moved, &story(3), t(1)).await.unwrap();
+    links
+        .set_preferred(
+            moved,
+            &SourceRecord {
+                source: story(3),
+                changed_at: t(1),
+            },
+        )
+        .await
+        .unwrap();
+    let series = Target::Series(SeriesId::new(4).unwrap());
+    let unlinked = Target::Work(work(5));
+    for (i, target) in [
+        Target::Work(on_ao3),
+        Target::Work(on_wattpad),
+        Target::Work(moved),
+        series,
+        unlinked,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = t(10 + i64::try_from(i).unwrap());
+        jobs.enqueue(target, JobSource::Manual, at).await.unwrap();
+    }
+    let now = t(100);
+    let claim = |paused: &'static [SiteRef]| {
+        let jobs = Arc::clone(&jobs);
+        async move {
+            jobs.claim_next_except(now, paused)
+                .await
+                .unwrap()
+                .map(|job| job.target)
+        }
+    };
+    assert_eq!(
+        claim(&[SiteRef::AO3]).await,
+        Some(Target::Work(on_wattpad)),
+        "AO3 works and series wait"
+    );
+    assert_eq!(claim(&[SiteRef::AO3]).await, Some(Target::Work(moved)));
+    assert_eq!(
+        claim(&[SiteRef::AO3]).await,
+        Some(unlinked),
+        "no site: not passed over"
+    );
+    assert_eq!(claim(&[SiteRef::AO3, SiteRef::WATTPAD]).await, None);
+    assert_eq!(claim(&[SiteRef::WATTPAD]).await, Some(Target::Work(on_ao3)));
+    assert_eq!(
+        jobs.claim_next(now).await.unwrap().map(|j| j.target),
+        Some(series)
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1634,6 +1720,18 @@ mod tests {
     async fn in_memory_metadata_store_honours_the_contract() {
         metadata_store(|| async { Arc::new(InMemoryJobs::new()) as Arc<dyn MetadataFixture> })
             .await;
+    }
+
+    #[tokio::test]
+    async fn in_memory_claims_pass_over_paused_sites() {
+        claim_by_site(|| async {
+            let repo = Arc::new(InMemoryJobs::new());
+            (
+                repo.clone() as Arc<dyn JobRepository>,
+                repo as Arc<dyn WorkLinks>,
+            )
+        })
+        .await;
     }
 
     #[tokio::test]

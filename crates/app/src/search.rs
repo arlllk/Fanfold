@@ -9,7 +9,8 @@
 //!   `title:`, `summary:`: the same, in one field. A quoted value (`author:"quillandink"`) is
 //!   that exact value instead (any case), which is what picking a suggestion inserts.
 //! * `rating:e,m` (`g`, `t`, `m`, `e`, `nr`, or AO3's names); `words:>100k`, `words:10k..50k`
-//!   (a bare number means "at least"); `is:complete`, `is:wip`, `is:restricted`.
+//!   (a bare number means "at least"); `is:complete`, `is:wip`, `is:restricted`;
+//!   `site:wattpad`, `site:ao3,wattpad` (the work has a page there; a site's key or name).
 //! * A leading `-` excludes: `-warn:"major character death"`, `-is:complete`, `-crossover`.
 //!
 //! Anything that is not a known `key:` is plain text: "Re:Zero" is a fandom, not a filter.
@@ -24,6 +25,8 @@ pub const MAX_QUERY_CHARS: usize = 4_096;
 pub const MAX_VALUE_CHARS: usize = 100;
 /// Most tokens a query keeps; the rest are ignored.
 pub const MAX_TOKENS: usize = 24;
+
+use fanfold_domain::site::{SITES, SiteRef};
 
 /// Where a text token searches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -359,6 +362,8 @@ pub enum Clause {
     Rating(Vec<Rating>),
     WordCount(WordRange),
     Is(Flag),
+    /// The work has a page on one of these sites.
+    Site(Vec<SiteRef>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -417,6 +422,11 @@ impl Token {
             Clause::Is(flag) => {
                 out.push_str("is:");
                 out.push_str(flag.code());
+            }
+            Clause::Site(sites) => {
+                out.push_str("site:");
+                let keys: Vec<&str> = sites.iter().map(|s| s.key()).collect();
+                out.push_str(&keys.join(","));
             }
         }
         out
@@ -501,12 +511,22 @@ fn lex(input: &str) -> Vec<Raw<'_>> {
     tokens
 }
 
+/// A site by its key or its name, in any case.
+fn site_named(raw: &str) -> Option<SiteRef> {
+    let raw = raw.trim();
+    SITES
+        .iter()
+        .copied()
+        .find(|s| s.key().eq_ignore_ascii_case(raw) || s.name().eq_ignore_ascii_case(raw))
+}
+
 fn is_key(key: &str) -> bool {
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphabetic()) {
         return false;
     }
     let key = key.to_ascii_lowercase();
-    TextField::from_key(&key).is_some() || matches!(key.as_str(), "rating" | "r" | "words" | "is")
+    TextField::from_key(&key).is_some()
+        || matches!(key.as_str(), "rating" | "r" | "words" | "is" | "site")
 }
 
 /// Text with no quotes and single spaces, trimmed.
@@ -554,6 +574,12 @@ fn clause_of(raw: &Raw<'_>) -> Option<Clause> {
         }
         "words" => WordRange::parse(&value).map(Clause::WordCount),
         "is" => Flag::parse(&value).map(Clause::Is),
+        "site" => {
+            let mut sites: Vec<SiteRef> = value.split(',').filter_map(site_named).collect();
+            sites.sort();
+            sites.dedup();
+            (!sites.is_empty()).then_some(Clause::Site(sites))
+        }
         _ => {
             let field = TextField::from_key(&key)?;
             // A quote still open is still being typed: a phrase (its last word a prefix)
@@ -811,6 +837,24 @@ mod tests {
         assert_eq!(one("http://x").clause, words(TextField::Any, "http://x"));
         assert_eq!(one("12:30").clause, words(TextField::Any, "12:30"));
         assert_eq!(one(":x").clause, words(TextField::Any, ":x"));
+    }
+
+    #[test]
+    fn sites_by_key_or_name() {
+        assert_eq!(
+            one("site:Wattpad,ao3,AO3").clause,
+            Clause::Site(vec![SiteRef::AO3, SiteRef::WATTPAD])
+        );
+        assert_eq!(one("site:wattpad").render(), "site:wattpad");
+        assert!(
+            SearchQuery::parse("site:nowhere").is_empty(),
+            "unknown: ignored"
+        );
+        assert_eq!(
+            SearchQuery::parse("-site:ao3").render(),
+            "-site:ao3",
+            "an exclusion"
+        );
     }
 
     #[test]

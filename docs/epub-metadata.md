@@ -2,7 +2,8 @@
 
 After every download, Fanfold adds what it knows about the work to the book's package
 document (`content.opf`). This page describes those additions. EPUB 3 books declare the
-`ao3:` prefix as `https://github.com/arlllk/Fanfold/blob/main/docs/epub-metadata.md#`.
+`ao3:` prefix as `https://github.com/arlllk/Fanfold/blob/main/docs/epub-metadata.md#` and the
+`fanfold:` prefix as `https://github.com/arlllk/Fanfold/blob/main/docs/epub-metadata.md#fanfold-`.
 
 ## Tags (`dc:subject`)
 
@@ -26,6 +27,18 @@ them by kind:
   followed series the library files the book under, otherwise the first the work's page lists.
 - EPUB 3 only: every series as `belongs-to-collection`, refined by `collection-type` (`series`),
   `group-position` (the part number) and `dcterms:identifier` (the series URL).
+
+## `fanfold:` properties
+
+What Fanfold knows of the work, whichever site it came from. Written like the `ao3:`
+properties below.
+
+| Property | Value |
+|---|---|
+| `fanfold:work-id` | Fanfold's id for the work (as in the book's address and file name) |
+| `fanfold:site` | the site this download came from: `ao3`, `wattpad` |
+| `fanfold:source` | the page this download came from |
+| `fanfold:link` | the work's page on a site (*repeated*, in the order they were linked) |
 
 ## `ao3:` properties
 

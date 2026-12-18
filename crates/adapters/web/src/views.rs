@@ -5,7 +5,7 @@
 //! no inline styles, scripts or event handlers: the CSP forbids them.
 
 use fanfold_app::{
-    ports::{BookRecord, JobCounts, JobFilter, LogEntry, LogLevel, SiteStatus},
+    ports::{BookRecord, JobCounts, JobFilter, LogEntry, LogLevel, SitesHealth},
     worker::ATTEMPT_START_PREFIX,
 };
 use fanfold_domain::{
@@ -56,7 +56,7 @@ impl JobRow {
 #[derive(Debug)]
 pub struct DashboardModel {
     pub now: Timestamp,
-    pub site: SiteStatus,
+    pub site: SitesHealth,
     pub counts: JobCounts,
     pub attention: Vec<JobRow>,
     pub in_progress: Vec<JobRow>,
@@ -68,7 +68,7 @@ pub struct DashboardModel {
 #[derive(Debug)]
 pub struct HistoryModel {
     pub now: Timestamp,
-    pub site: SiteStatus,
+    pub site: SitesHealth,
     pub counts: JobCounts,
     pub filter: JobFilter,
     pub page: u32,
@@ -79,7 +79,7 @@ pub struct HistoryModel {
 #[derive(Debug)]
 pub struct JobModel {
     pub now: Timestamp,
-    pub site: SiteStatus,
+    pub site: SitesHealth,
     /// The page the job fetches, with its site's name.
     pub page: Option<(&'static str, String)>,
     pub row: JobRow,
@@ -189,7 +189,7 @@ const fn tone(status_class: &str) -> &'static str {
     }
 }
 
-fn pill(site: SiteStatus, now: Timestamp) -> Markup {
+fn pill(site: &SitesHealth, now: Timestamp) -> Markup {
     let (class, text) = site_summary(site, now);
     let tone = match class {
         "ok" => "tone-ok",
@@ -200,7 +200,7 @@ fn pill(site: SiteStatus, now: Timestamp) -> Markup {
 }
 
 /// The row above the page content: the site status, and on the dashboard the add form.
-fn bar(site: SiteStatus, now: Timestamp, extra: Option<Markup>) -> Markup {
+fn bar(site: &SitesHealth, now: Timestamp, extra: Option<Markup>) -> Markup {
     html! {
         div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between" {
             div { (pill(site, now)) }
@@ -298,7 +298,7 @@ pub struct Screen<'a> {
     pub url: &'a str,
     /// Set on a job page: only that job's changes refresh it.
     pub job: Option<JobId>,
-    pub site: SiteStatus,
+    pub site: SitesHealth,
     pub now: Timestamp,
     /// Above the live region (never disturbed by a refresh).
     pub above: Markup,
@@ -333,7 +333,7 @@ fn live_region(screen: &Screen<'_>) -> Markup {
 pub fn fragment(screen: &Screen<'_>) -> Markup {
     html! {
         (live_region(screen))
-        hx-partial hx-target="#site" hx-swap="outerHTML" { (pill(screen.site, screen.now)) }
+        hx-partial hx-target="#site" hx-swap="outerHTML" { (pill(&screen.site, screen.now)) }
         @for (target, content) in &screen.partials {
             hx-partial hx-target=(target) hx-swap="innerHTML" { (content) }
         }
@@ -542,9 +542,9 @@ pub fn dashboard_screen<'a>(m: &DashboardModel, url: &'a str) -> Screen<'a> {
         nav: Nav::Dashboard,
         url,
         job: None,
-        site: m.site,
+        site: m.site.clone(),
         now: m.now,
-        above: bar(m.site, m.now, Some(add_form())),
+        above: bar(&m.site, m.now, Some(add_form())),
         content: dashboard_content(m),
         partials: Vec::new(),
     }
@@ -696,9 +696,9 @@ pub fn history_screen<'a>(m: &HistoryModel, url: &'a str) -> Screen<'a> {
         nav: Nav::History,
         url,
         job: None,
-        site: m.site,
+        site: m.site.clone(),
         now: m.now,
-        above: bar(m.site, m.now, None),
+        above: bar(&m.site, m.now, None),
         content: history_content(m),
         partials: Vec::new(),
     }
@@ -896,9 +896,9 @@ pub fn job_screen<'a>(m: &JobModel, name: &'a str, url: &'a str) -> Screen<'a> {
         nav: Nav::None,
         url,
         job: Some(m.row.job.id),
-        site: m.site,
+        site: m.site.clone(),
         now: m.now,
-        above: bar(m.site, m.now, None),
+        above: bar(&m.site, m.now, None),
         content: job_content(m),
         partials: Vec::new(),
     }
@@ -922,7 +922,10 @@ pub fn error_page(problem: &ProblemDetails) -> Markup {
         nav: Nav::None,
         url: "",
         job: None,
-        site: SiteStatus::Healthy,
+        site: SitesHealth::uniform(
+            &fanfold_domain::site::SiteSet::all(),
+            fanfold_app::ports::SiteStatus::Healthy,
+        ),
         now: Timestamp::UNIX_EPOCH,
         above: html! {},
         content,

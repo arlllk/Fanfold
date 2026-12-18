@@ -13,6 +13,7 @@ use fanfold_app::{
 };
 use fanfold_domain::{
     metadata::{Author, SeriesPart, Tag, WorkStats},
+    site::SiteRef,
     work::{Ao3WorkId, SeriesId, WorkId},
 };
 use sqlx::postgres::PgRow;
@@ -37,7 +38,9 @@ const ENTRIES_SQL: &str = "
            l.title, l.byline, l.summary_html, l.language, l.rating, l.restricted, l.status,
            l.published_on, l.updated_on, l.chapters_posted, l.chapters_total, l.words,
            (l.work_id IS NOT NULL) AS observed,
-           w.last_checked_at_ms
+           w.last_checked_at_ms,
+           ARRAY(SELECT k.site FROM work_links k WHERE k.work_id = b.work_id
+                 GROUP BY k.site ORDER BY min(k.added_at_ms), k.site) AS sites
     FROM books b
     LEFT JOIN latest l ON l.work_id = b.work_id
     LEFT JOIN works w ON w.work_id = b.work_id
@@ -57,7 +60,8 @@ const REVISION_SQL: &str = "
            (SELECT COALESCE(max(id), 0) FROM series_versions),
            (SELECT count(*) FROM series WHERE followed_at_ms IS NOT NULL),
            (SELECT COALESCE(sum(series_id), 0)::bigint FROM series
-            WHERE followed_at_ms IS NOT NULL)";
+            WHERE followed_at_ms IS NOT NULL),
+           (SELECT count(*) FROM work_links)";
 
 /// Followed series and those a book's work belongs to, with their latest listing.
 const SERIES_SQL: &str = "
@@ -108,6 +112,11 @@ fn entry_from_row(row: &PgRow) -> Result<LibraryEntry, RepoError> {
         last_checked: get::<Option<i64>>(row, "last_checked_at_ms")?
             .map(ts)
             .transpose()?,
+        // A site no longer known (its code removed) is left out.
+        sites: get::<Vec<String>>(row, "sites")?
+            .iter()
+            .filter_map(|key| SiteRef::from_key(key))
+            .collect(),
     })
 }
 
@@ -214,7 +223,7 @@ impl LibraryCatalog for PgStore {
             .fetch_one(&self.pool)
             .await
             .map_err(|e| backend(&e))?;
-        let parts = (0..9)
+        let parts = (0..10)
             .map(|i| sqlx::Row::try_get::<i64, _>(&row, i).map_err(|e| backend(&e)))
             .collect::<Result<_, _>>()?;
         Ok(LibraryRevision(parts))

@@ -19,6 +19,7 @@ use fanfold_domain::{
         Author, Chapter, FollowSource, SeriesMetadata, SeriesPart, Tag, TagKind, WorkFacts,
         WorkMetadata, WorkState, WorkStats, WorkVersionChanges,
     },
+    site::{SiteRef, SiteSet},
     source::{Source, SourceRecord},
     work::{Ao3WorkId, SeriesId, WorkId},
 };
@@ -191,6 +192,9 @@ pub struct JobCounts {
 /// * at most one *active* (queued or running) job per work;
 /// * `claim_next` atomically moves exactly one due `Queued` job to `Running`,
 ///   oldest `next_attempt_at` first, and is safe under concurrent callers;
+/// * `claim_next_except` does the same, passing over jobs that download from a paused
+///   site: a series job's site is AO3, a work job's the source it downloads from (the
+///   chosen one, else its first link); a work with no link is never passed over;
 /// * `save` overwrites a job's mutable fields, and fails with
 ///   [`RepoError::Conflict`] if that would leave two active jobs for one target;
 /// * `resolved_by` belongs to the repository: saving a `Succeeded` job sets it on every
@@ -206,7 +210,16 @@ pub trait JobRepository: Send + Sync {
         now: Timestamp,
     ) -> Result<EnqueueOutcome, RepoError>;
 
-    async fn claim_next(&self, now: Timestamp) -> Result<Option<Job>, RepoError>;
+    async fn claim_next(&self, now: Timestamp) -> Result<Option<Job>, RepoError> {
+        self.claim_next_except(now, &[]).await
+    }
+
+    /// [`Self::claim_next`], passing over jobs that would download from a `paused` site.
+    async fn claim_next_except(
+        &self,
+        now: Timestamp,
+        paused: &[SiteRef],
+    ) -> Result<Option<Job>, RepoError>;
 
     async fn save(&self, job: &Job) -> Result<(), RepoError>;
 
@@ -298,6 +311,8 @@ pub struct LibraryEntry {
     /// The latest counters.
     pub stats: WorkStats,
     pub last_checked: Option<Timestamp>,
+    /// The sites the work has a page on, each once, in the order they were linked.
+    pub sites: Vec<SiteRef>,
 }
 
 impl LibraryEntry {
@@ -587,6 +602,10 @@ pub struct BookExtras {
     pub metadata: WorkMetadata,
     /// The work's number on AO3, when it has a page there.
     pub ao3: Option<Ao3WorkId>,
+    /// The page this download came from.
+    pub source: Source,
+    /// The work's pages on every site, in the order they were linked.
+    pub links: Vec<Source>,
     /// The work's recorded versions, oldest first (this download's included).
     pub history: Vec<WorkVersionChanges>,
     /// The series the book is grouped under when a reader takes only one: the followed
@@ -650,7 +669,7 @@ pub trait Readiness: Send + Sync {
     async fn check(&self) -> Result<(), RepoError>;
 }
 
-/// How the site we download from is doing, as seen by the circuit breaker.
+/// How a site downloads come from is doing, as seen by the circuit breaker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SiteStatus {
     Healthy,
@@ -662,9 +681,44 @@ pub enum SiteStatus {
     Probing,
 }
 
+/// The health of each site downloads come from, in the order of `SITES`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SitesHealth(Vec<(SiteRef, SiteStatus)>);
+
+impl SitesHealth {
+    #[must_use]
+    pub const fn new(sites: Vec<(SiteRef, SiteStatus)>) -> Self {
+        Self(sites)
+    }
+
+    /// Every site of `sites` in the same `status`.
+    #[must_use]
+    pub fn uniform(sites: &SiteSet, status: SiteStatus) -> Self {
+        Self(sites.iter().map(|site| (site, status)).collect())
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (SiteRef, SiteStatus)> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// The status of `site`, when downloads come from it.
+    #[must_use]
+    pub fn of(&self, site: SiteRef) -> Option<SiteStatus> {
+        self.iter()
+            .find(|(s, _)| *s == site)
+            .map(|(_, status)| status)
+    }
+
+    /// Whether every site is healthy.
+    #[must_use]
+    pub fn healthy(&self) -> bool {
+        self.iter().all(|(_, status)| status == SiteStatus::Healthy)
+    }
+}
+
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 pub trait SiteStatusSource: Send + Sync {
-    fn site_status(&self) -> SiteStatus;
+    fn site_status(&self) -> SitesHealth;
 }
 
 // -------------------------------------------------------------------- notifier
@@ -715,8 +769,9 @@ pub enum NotifyEvent {
         attempts: u32,
         max_attempts: u32,
     },
-    /// The circuit breaker opened: the site is having trouble.
+    /// A site's circuit breaker opened: the site is having trouble.
     SiteDegraded {
+        site: SiteRef,
         kind: FailureKind,
         /// The failure that tipped it over.
         message: String,
@@ -726,6 +781,7 @@ pub enum NotifyEvent {
         waiting: Option<u64>,
     },
     SiteRecovered {
+        site: SiteRef,
         /// When the trouble began, when known.
         down_since: Option<Timestamp>,
         at: Timestamp,

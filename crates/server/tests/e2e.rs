@@ -625,7 +625,7 @@ ops_listen = "127.0.0.1:0"
     for line in [
         "fanfold_downloads_total{outcome=\"downloaded\"} 1",
         "fanfold_jobs{state=\"succeeded\"} 1",
-        "fanfold_site_degraded 0",
+        "fanfold_site_degraded{site=\"ao3\"} 0",
     ] {
         assert!(
             metrics.lines().any(|l| l == line),

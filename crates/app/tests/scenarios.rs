@@ -351,6 +351,7 @@ async fn an_outage_trips_the_breaker_without_burning_any_retry_budget() {
     let events = h.notifier.events();
     let [
         NotifyEvent::SiteDegraded {
+            site,
             kind: FailureKind::SiteUnavailable,
             message,
             retry_at,
@@ -360,6 +361,7 @@ async fn an_outage_trips_the_breaker_without_burning_any_retry_budget() {
     else {
         panic!("announced exactly once: {events:?}")
     };
+    assert_eq!(*site, fanfold_domain::site::SiteRef::AO3);
     assert_eq!(message, "HTTP 525");
     assert!(*retry_at > h.clock_now(), "the next probe is in the future");
     assert_eq!(*waiting, 4, "every queued job waits");
@@ -394,10 +396,15 @@ async fn an_outage_trips_the_breaker_without_burning_any_retry_budget() {
             ..
         }
     ));
-    let Some(NotifyEvent::SiteRecovered { down_since, at }) = h.notifier.events().last().cloned()
+    let Some(NotifyEvent::SiteRecovered {
+        site,
+        down_since,
+        at,
+    }) = h.notifier.events().last().cloned()
     else {
         panic!("recovery announced")
     };
+    assert_eq!(site, fanfold_domain::site::SiteRef::AO3);
     assert!(
         down_since.is_some_and(|since| since < at),
         "the outage has a start"
@@ -756,17 +763,23 @@ async fn mail_to_epub_end_to_end() {
 #[tokio::test]
 async fn site_status_follows_the_breaker() {
     use fanfold_app::ports::{SiteStatus, SiteStatusSource};
+    use fanfold_domain::site::SiteRef;
     let h = Harness::new();
-    assert_eq!(h.worker.site_status(), SiteStatus::Healthy);
+    assert!(h.worker.site_status().healthy());
     for n in 1..=3 {
         h.enqueue(n).await;
         h.downloader.push_err(FailureKind::SiteUnavailable, "525");
         h.worker.run_once().await.unwrap();
     }
     // Tripped on the third failure at START; cool-down is 60 s.
-    let SiteStatus::Degraded { retry_at } = h.worker.site_status() else {
+    let Some(SiteStatus::Degraded { retry_at }) = h.worker.site_status().of(SiteRef::AO3) else {
         panic!("expected Degraded, got {:?}", h.worker.site_status());
     };
+    assert_eq!(
+        h.worker.site_status().of(SiteRef::WATTPAD),
+        Some(SiteStatus::Healthy),
+        "only AO3 is in trouble"
+    );
     assert_eq!(
         retry_at,
         fanfold_domain::timestamp::add(h.clock_now(), Duration::from_secs(60))
@@ -775,7 +788,7 @@ async fn site_status_follows_the_breaker() {
     h.clock.advance(Duration::from_secs(60));
     h.downloader.push_ok("Back");
     h.worker.run_once().await.unwrap();
-    assert_eq!(h.worker.site_status(), SiteStatus::Healthy);
+    assert!(h.worker.site_status().healthy());
 }
 
 #[tokio::test]
@@ -1783,5 +1796,62 @@ async fn a_site_turned_off_is_refused_when_adding_and_when_downloading() {
         Some(
             "downloading from Wattpad is turned off; the work downloads from https://www.wattpad.com/story/77"
         )
+    );
+}
+
+#[tokio::test]
+async fn trouble_on_one_site_pauses_only_its_own_downloads() {
+    use fanfold_app::ports::{SiteStatus, SiteStatusSource};
+    use fanfold_domain::site::SiteRef;
+
+    let h = Harness::new();
+    let admin = fanfold_app::admin::JobAdmin::new(h.jobs.clone(), h.jobs.clone(), h.clock.clone());
+    for story in 1..=4 {
+        admin
+            .add_url(&format!("https://www.wattpad.com/story/{story}"))
+            .await
+            .unwrap();
+    }
+    for _ in 0..3 {
+        h.downloader
+            .push_err(FailureKind::SiteUnavailable, "HTTP 503");
+        assert!(retrying(&h.worker.run_once().await.unwrap()));
+    }
+    assert!(matches!(
+        h.notifier.events().as_slice(),
+        [NotifyEvent::SiteDegraded {
+            site,
+            ..
+        }] if *site == SiteRef::WATTPAD
+    ));
+    let status = h.worker.site_status();
+    assert!(matches!(
+        status.of(SiteRef::WATTPAD),
+        Some(SiteStatus::Degraded { .. })
+    ));
+    assert_eq!(status.of(SiteRef::AO3), Some(SiteStatus::Healthy));
+
+    // The fourth Wattpad story waits; an AO3 work queued after it goes ahead.
+    assert_eq!(h.worker.run_once().await.unwrap(), Tick::BreakerOpen);
+    let ao3 = h.enqueue(5).await;
+    h.downloader.push_ok("On AO3");
+    assert_eq!(
+        h.worker.run_once().await.unwrap(),
+        Tick::Processed {
+            job: ao3,
+            outcome: Outcome::Succeeded
+        }
+    );
+    assert_eq!(
+        h.downloader.requests().len(),
+        4,
+        "nothing more asked of Wattpad"
+    );
+    assert!(
+        matches!(
+            h.worker.site_status().of(SiteRef::WATTPAD),
+            Some(SiteStatus::Degraded { .. })
+        ),
+        "AO3 answering does not close Wattpad's breaker"
     );
 }
