@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use fanfold_domain::{
     job::{Job, JobId, JobSource, Target, TransitionError},
+    source::Source,
     work::{Ao3Link, UrlError, parse_ao3_link},
 };
 use thiserror::Error;
 
 use crate::{
     error::RepoError,
-    ports::{Clock, EnqueueOutcome, JobFilter, JobRepository},
+    ports::{Clock, EnqueueOutcome, JobFilter, JobRepository, WorkLinks},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -40,6 +41,7 @@ pub const MAX_BULK: u32 = 500;
 
 pub struct JobAdmin {
     jobs: Arc<dyn JobRepository>,
+    links: Arc<dyn WorkLinks>,
     clock: Arc<dyn Clock>,
 }
 
@@ -51,18 +53,28 @@ impl std::fmt::Debug for JobAdmin {
 
 impl JobAdmin {
     #[must_use]
-    pub const fn new(jobs: Arc<dyn JobRepository>, clock: Arc<dyn Clock>) -> Self {
-        Self { jobs, clock }
+    pub const fn new(
+        jobs: Arc<dyn JobRepository>,
+        links: Arc<dyn WorkLinks>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self { jobs, links, clock }
     }
 
     /// Queue an AO3 work, or a series (which lists it and queues its works), by URL.
     pub async fn add_url(&self, url: &str) -> Result<EnqueueOutcome, AdminError> {
+        let now = self.clock.now();
         let target = match parse_ao3_link(url)? {
-            Ao3Link::Work(work) => Target::Work(work),
+            Ao3Link::Work(ao3) => Target::Work(
+                self.links
+                    .work_for_or_create(Source::Ao3(ao3), now)
+                    .await
+                    .map_err(AdminError::Repo)?,
+            ),
             Ao3Link::Series(series) => Target::Series(series),
         };
         self.jobs
-            .enqueue(target, JobSource::Manual, self.clock.now())
+            .enqueue(target, JobSource::Manual, now)
             .await
             .map_err(AdminError::Repo)
     }

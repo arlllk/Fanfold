@@ -1,8 +1,9 @@
 //! Where a work's chapters are downloaded from.
 //!
-//! A work is always known by its AO3 id: that is its identity in the library, its path and
-//! its history. Its *source* is where the downloader fetches it: AO3 itself unless the work
-//! was pointed somewhere else, such as a Wattpad copy of a work deleted from AO3.
+//! A [`Source`] is one page of a work on one site: its AO3 page, or a copy on Wattpad. A work
+//! ([`WorkId`]) is linked to every source it is known by (a work deleted from AO3 keeps its AO3
+//! link next to its Wattpad one), and one of them is *preferred*: the one it is downloaded
+//! from ([`SourceRecord`]).
 
 use std::{fmt, num::NonZeroU64};
 
@@ -12,7 +13,7 @@ use url::Url;
 
 use crate::{
     Timestamp,
-    work::{UrlError, WorkId, parse_work_url},
+    work::{Ao3WorkId, UrlError, parse_work_url},
 };
 
 /// Numeric Wattpad story id, the number in `wattpad.com/story/<id>-<slug>`. Non-zero and
@@ -79,14 +80,13 @@ impl fmt::Display for WattpadStoryId {
     }
 }
 
-/// Where a work is downloaded from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// One page of a work on one site, which it can be downloaded from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "site", content = "id", rename_all = "snake_case")]
 pub enum Source {
-    /// The work's own AO3 page.
-    #[default]
-    Ao3,
-    /// A copy of the work on Wattpad.
+    /// A work on AO3.
+    Ao3(Ao3WorkId),
+    /// A story on Wattpad.
     Wattpad(WattpadStoryId),
 }
 
@@ -98,26 +98,28 @@ impl Source {
     #[must_use]
     pub const fn site(self) -> &'static str {
         match self {
-            Self::Ao3 => "ao3",
+            Self::Ao3(_) => "ao3",
             Self::Wattpad(_) => "wattpad",
         }
     }
 
-    /// The site's id for the work, in storage form; `None` for AO3, whose id is the work's.
+    /// The site's own id for the page, in storage form: text, as not every site numbers its
+    /// pages (these two do: the canonical decimal form).
     #[must_use]
-    pub fn site_id(self) -> Option<i64> {
+    pub fn site_id(self) -> String {
         match self {
-            Self::Ao3 => None,
-            Self::Wattpad(story) => Some(story.to_i64()),
+            Self::Ao3(work) => work.to_string(),
+            Self::Wattpad(story) => story.to_string(),
         }
     }
 
-    /// Inverse of `(site(), site_id())`.
+    /// Inverse of `(site(), site_id())`; only the canonical form is accepted.
     #[must_use]
-    pub fn from_parts(site: &str, id: Option<i64>) -> Option<Self> {
-        match (site, id) {
-            ("ao3", None) => Some(Self::Ao3),
-            ("wattpad", Some(id)) => WattpadStoryId::from_i64(id).map(Self::Wattpad),
+    pub fn from_parts(site: &str, id: &str) -> Option<Self> {
+        let number = id.parse::<u64>().ok().filter(|n| n.to_string() == id)?;
+        match site {
+            "ao3" => Ao3WorkId::new(number).map(Self::Ao3),
+            "wattpad" => WattpadStoryId::new(number).map(Self::Wattpad),
             _ => None,
         }
     }
@@ -126,21 +128,30 @@ impl Source {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Ao3 => "AO3",
+            Self::Ao3(_) => "AO3",
             Self::Wattpad(_) => "Wattpad",
+        }
+    }
+
+    /// The AO3 work, for a source on AO3.
+    #[must_use]
+    pub const fn ao3(self) -> Option<Ao3WorkId> {
+        match self {
+            Self::Ao3(work) => Some(work),
+            Self::Wattpad(_) => None,
         }
     }
 
     #[must_use]
     pub const fn is_ao3(self) -> bool {
-        matches!(self, Self::Ao3)
+        matches!(self, Self::Ao3(_))
     }
 
-    /// The address `work` is downloaded from.
+    /// The page's address.
     #[must_use]
-    pub fn url_for(self, work: WorkId) -> String {
+    pub fn url(self) -> String {
         match self {
-            Self::Ao3 => work.canonical_url(),
+            Self::Ao3(work) => work.canonical_url(),
             Self::Wattpad(story) => story.canonical_url(),
         }
     }
@@ -149,13 +160,13 @@ impl Source {
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Ao3 => f.write_str("AO3"),
+            Self::Ao3(work) => write!(f, "AO3 work {work}"),
             Self::Wattpad(story) => write!(f, "Wattpad story {story}"),
         }
     }
 }
 
-/// A work's source, and when it was last changed.
+/// A work's preferred source, and when it was last changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceRecord {
     pub source: Source,
@@ -181,8 +192,6 @@ pub enum SourceUrlError {
     Scheme,
     #[error("only AO3 and Wattpad links are supported")]
     Host,
-    #[error("that is a link to another AO3 work (only this work's own AO3 link switches back)")]
-    OtherWork,
     #[error("not a link to an AO3 work: {0}")]
     Ao3(UrlError),
     #[error(
@@ -239,16 +248,14 @@ pub fn parse_wattpad_url(input: &str) -> Result<WattpadStoryId, SourceUrlError> 
         .ok_or(SourceUrlError::BadId)
 }
 
-/// What the "Download from" form accepts for `work`: a Wattpad story link, or the work's
-/// own AO3 link (to go back to AO3).
-pub fn parse_source_url(input: &str, work: WorkId) -> Result<Source, SourceUrlError> {
+/// A link to a work's page: an AO3 work or a Wattpad story.
+pub fn parse_source_url(input: &str) -> Result<Source, SourceUrlError> {
     match parse_wattpad_url(input) {
         Err(SourceUrlError::Host) => {}
         other => return other.map(Source::Wattpad),
     }
     match parse_work_url(input) {
-        Ok(linked) if linked == work => Ok(Source::Ao3),
-        Ok(_) => Err(SourceUrlError::OtherWork),
+        Ok(work) => Ok(Source::Ao3(work)),
         Err(UrlError::Host) => Err(SourceUrlError::Host),
         Err(e) => Err(SourceUrlError::Ao3(e)),
     }
@@ -264,8 +271,8 @@ mod tests {
         WattpadStoryId::new(n).unwrap()
     }
 
-    fn work(n: u64) -> WorkId {
-        WorkId::new(n).unwrap()
+    fn ao3(n: u64) -> Source {
+        Source::Ao3(Ao3WorkId::new(n).unwrap())
     }
 
     #[test]
@@ -327,21 +334,16 @@ mod tests {
     }
 
     #[test]
-    fn the_form_takes_wattpad_or_this_works_own_ao3_link() {
-        let w = work(10_000_001);
+    fn a_source_link_is_a_wattpad_story_or_an_ao3_work() {
         assert_eq!(
-            parse_source_url("https://www.wattpad.com/story/55-x", w),
+            parse_source_url("https://www.wattpad.com/story/55-x"),
             Ok(Source::Wattpad(story(55)))
         );
         assert_eq!(
-            parse_source_url("https://archiveofourown.org/works/10000001/chapters/3", w),
-            Ok(Source::Ao3)
+            parse_source_url("https://archiveofourown.org/works/10000001/chapters/3"),
+            Ok(ao3(10_000_001))
         );
         for (input, err) in [
-            (
-                "https://archiveofourown.org/works/10000002",
-                SourceUrlError::OtherWork,
-            ),
             (
                 "https://archiveofourown.org/series/1",
                 SourceUrlError::Ao3(UrlError::NotAWork),
@@ -353,37 +355,44 @@ mod tests {
             ),
             ("nonsense", SourceUrlError::Malformed),
         ] {
-            assert_eq!(parse_source_url(input, w), Err(err), "{input}");
+            assert_eq!(parse_source_url(input), Err(err), "{input}");
         }
     }
 
     #[test]
     fn urls_and_storage_form() {
-        let w = work(10_000_001);
         assert_eq!(
-            Source::Ao3.url_for(w),
+            ao3(10_000_001).url(),
             "https://archiveofourown.org/works/10000001"
         );
         assert_eq!(
-            Source::Wattpad(story(55)).url_for(w),
+            Source::Wattpad(story(55)).url(),
             "https://www.wattpad.com/story/55"
         );
-        for source in [Source::Ao3, Source::Wattpad(story(55))] {
+        for source in [ao3(10_000_001), Source::Wattpad(story(55))] {
             assert!(SITES.contains(&source.site()));
             assert_eq!(
-                Source::from_parts(source.site(), source.site_id()),
+                Source::from_parts(source.site(), &source.site_id()),
                 Some(source)
             );
         }
-        assert_eq!(Source::from_parts("ao3", Some(1)), None);
-        assert_eq!(Source::from_parts("wattpad", None), None);
-        assert_eq!(Source::from_parts("wattpad", Some(0)), None);
-        assert_eq!(Source::from_parts("ffnet", Some(1)), None);
-        assert_eq!(Source::default(), Source::Ao3);
-        assert!(Source::Ao3.is_ao3());
+        for (site, id) in [
+            ("ao3", "0"),
+            ("ao3", "007"),
+            ("ao3", "+7"),
+            ("ao3", ""),
+            ("wattpad", "x"),
+            ("ffnet", "1"),
+        ] {
+            assert_eq!(Source::from_parts(site, id), None, "{site} {id}");
+        }
+        assert!(ao3(1).is_ao3());
         assert!(!Source::Wattpad(story(1)).is_ao3());
+        assert_eq!(ao3(3).ao3(), Ao3WorkId::new(3));
+        assert_eq!(Source::Wattpad(story(1)).ao3(), None);
         assert_eq!(Source::Wattpad(story(1)).name(), "Wattpad");
-        assert_eq!(Source::Ao3.name(), "AO3");
+        assert_eq!(ao3(1).name(), "AO3");
+        assert_eq!(ao3(4).to_string(), "AO3 work 4");
     }
 
     #[test]
@@ -405,8 +414,8 @@ mod tests {
             r#"{"site":"wattpad","id":5}"#
         );
         assert_eq!(
-            serde_json::to_string(&Source::Ao3).unwrap(),
-            r#"{"site":"ao3"}"#
+            serde_json::to_string(&ao3(4)).unwrap(),
+            r#"{"site":"ao3","id":4}"#
         );
         assert!(serde_json::from_str::<Source>(r#"{"site":"wattpad","id":0}"#).is_err());
     }
@@ -418,8 +427,8 @@ mod tests {
         }
 
         #[test]
-        fn parsing_never_panics(s in "\\PC*", n in 1u64..1000) {
-            let _ = parse_source_url(&s, work(n));
+        fn parsing_never_panics(s in "\\PC*") {
+            let _ = parse_source_url(&s);
         }
     }
 }

@@ -29,16 +29,18 @@ use axum::{
 use fanfold_app::{
     admin::{AdminError, JobAdmin},
     browse::{BrowseError, GroupKind, LibraryBrowser, LibrarySort},
+    library::download_source,
     ports::{
         BookCatalog, Clock, Event, EventSource, JobFilter, JobRepository, LibraryCatalog,
-        MetadataStore, Readiness, SiteStatusSource,
+        MetadataStore, Readiness, SiteStatusSource, WorkLinks,
     },
     search::{Clause, Flag, SearchQuery, Token},
     stats::{MailStats, WorkerStats},
 };
 use fanfold_domain::{
     job::{Job, JobId, Target},
-    work::{SeriesId, WorkId},
+    source::Source,
+    work::{Ao3WorkId, SeriesId, WorkId},
 };
 use maud::Markup;
 use tokio_stream::{
@@ -68,6 +70,8 @@ const ACTIVE_LEN: u32 = 50;
 pub struct WebDeps {
     pub jobs: Arc<dyn JobRepository>,
     pub catalog: Arc<dyn BookCatalog>,
+    /// Each work's links: its pages on AO3 and elsewhere.
+    pub links: Arc<dyn WorkLinks>,
     /// Series names, for series jobs.
     pub metadata: Arc<dyn MetadataStore>,
     pub admin: Arc<JobAdmin>,
@@ -552,22 +556,33 @@ async fn book_inner(
         .work_state(work)
         .await
         .map_err(|e| internal(&e))?;
-    let source = deps
-        .catalog
-        .source(work)
+    let source = download_source(deps.links.as_ref(), work)
         .await
         .map_err(|e| internal(&e))?
-        .map_or_default(|r| r.source);
+        .map(|(source, _)| source);
+    let ao3 = ao3_of(deps, work).await?;
     let model = library::BookModel {
         now: deps.clock.now(),
         site: deps.site.site_status(),
         entry,
         state,
         source,
+        ao3,
         moon_reader: deps.moon_reader,
     };
     let notice = Notice::from_query(&query_pairs(query));
     Ok(respond(headers, &library::book_screen(&model, url), notice))
+}
+
+/// The work's page on AO3, when it has one.
+async fn ao3_of(deps: &WebDeps, work: WorkId) -> Result<Option<Ao3WorkId>, ProblemDetails> {
+    Ok(deps
+        .links
+        .sources(work)
+        .await
+        .map_err(|e| internal(&e))?
+        .into_iter()
+        .find_map(Source::ao3))
 }
 
 async fn job_page(
@@ -611,9 +626,17 @@ async fn job_inner(
             .map_err(|e| internal(&e))?
             .remove(&series),
     };
+    let page = match job.target {
+        Target::Work(work) => download_source(deps.links.as_ref(), work)
+            .await
+            .map_err(|e| internal(&e))?
+            .map(|(source, _)| (source.name(), source.url())),
+        Target::Series(series) => Some(("AO3", series.canonical_url())),
+    };
     let model = JobModel {
         now: deps.clock.now(),
         site: deps.site.site_status(),
+        page,
         row: JobRow { job, title },
         book,
         logs,

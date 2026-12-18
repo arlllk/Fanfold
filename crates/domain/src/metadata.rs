@@ -18,7 +18,7 @@ pub use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::work::{SeriesId, WorkId};
+use crate::work::{Ao3WorkId, SeriesId, WorkId};
 
 /// The kinds of AO3 tag, in AO3's own order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -336,8 +336,8 @@ pub struct SeriesFacts {
     pub summary_html: String,
     /// `None` when the page did not say.
     pub complete: Option<bool>,
-    /// The works, in series order.
-    pub works: Vec<WorkId>,
+    /// The works, in series order, as AO3 numbers them.
+    pub works: Vec<Ao3WorkId>,
 }
 
 /// How a series came to be followed.

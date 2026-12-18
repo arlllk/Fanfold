@@ -15,7 +15,7 @@ use fanfold_domain::{
         Author, Chapter, Date, SeriesFacts, SeriesMetadata, SeriesPart, Tag, TagKind, WorkFacts,
         WorkMetadata, WorkStats,
     },
-    work::{SeriesId, WorkId},
+    work::{Ao3WorkId, SeriesId, WorkId},
 };
 use serde::{Deserialize, Serialize};
 
@@ -289,8 +289,8 @@ pub fn into_listing(
             raw,
             ..
         } => {
-            let mut ordered: Vec<WorkId> = Vec::new();
-            for work in works.into_iter().filter_map(WorkId::new) {
+            let mut ordered: Vec<Ao3WorkId> = Vec::new();
+            for work in works.into_iter().filter_map(Ao3WorkId::new) {
                 if !ordered.contains(&work) {
                     ordered.push(work);
                 }

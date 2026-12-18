@@ -167,12 +167,9 @@ pub fn additions(extras: &BookExtras, epub3: bool) -> Additions {
     }
 
     // The same facts, one property each, for software.
-    meta(
-        &mut m,
-        epub3,
-        "ao3:work-id",
-        &metadata.work.get().to_string(),
-    );
+    if let Some(ao3) = extras.ao3 {
+        meta(&mut m, epub3, "ao3:work-id", &ao3.to_string());
+    }
     meta(&mut m, epub3, "ao3:rating", &facts.rating);
     for kind in [
         TagKind::Warning,

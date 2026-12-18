@@ -256,20 +256,21 @@ impl From<&fanfold_app::library::DeleteError> for ProblemDetails {
 impl From<&fanfold_app::library::SourceError> for ProblemDetails {
     fn from(err: &fanfold_app::library::SourceError) -> Self {
         use fanfold_app::library::SourceError;
-        match err {
-            SourceError::InvalidUrl(e) => Self::typed(
+        let invalid = |reason: String| {
+            Self::typed(
                 ProblemType::InvalidSourceUrl,
                 "Not a link Fanfold can download from",
                 StatusCode::UNPROCESSABLE_ENTITY,
             )
             .with_detail(format!(
-                "The value must be a link to a Wattpad story, or this work's own AO3 link: {e}."
+                "The value must be a link to a Wattpad story, or this work's own AO3 link: {reason}."
             ))
-            .with_extension(
-                "errors",
-                json!([{ "pointer": "#/url", "detail": e.to_string() }]),
-            ),
-            SourceError::Busy(_) => {
+            .with_extension("errors", json!([{ "pointer": "#/url", "detail": reason }]))
+        };
+        match err {
+            SourceError::InvalidUrl(e) => invalid(e.to_string()),
+            SourceError::NotThisWork => invalid("that is another AO3 work".to_owned()),
+            SourceError::Busy(_) | SourceError::OtherWork(_) => {
                 Self::about_blank(StatusCode::CONFLICT).with_detail(err.to_string())
             }
             SourceError::Repo(e) => Self::from(&AppError::Repo(e.clone())),

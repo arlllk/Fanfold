@@ -256,10 +256,35 @@ mod tests {
         NotifyEvent::Downloaded {
             job: JobId::new(7),
             work: work(),
+            url: format!("https://archiveofourown.org/works/{}", work()),
             title: details.metadata.facts.title.clone(),
             updated,
             details: Some(Box::new(details)),
         }
+    }
+
+    #[test]
+    fn a_book_downloaded_from_elsewhere_links_there_and_not_to_ao3_chapters() {
+        let mut event = downloaded(
+            false,
+            DownloadDetails {
+                metadata: metadata(),
+                previous: None,
+                new_chapters: vec![],
+                path: "single/quillandink/The Keeper and the Logbook 42.epub".into(),
+            },
+        );
+        if let NotifyEvent::Downloaded { url, .. } = &mut event {
+            "https://www.wattpad.com/story/77".clone_into(url);
+        }
+        let e = embed(&event);
+        assert_eq!(e["url"], "https://www.wattpad.com/story/77");
+        let description = e["description"].as_str().unwrap();
+        assert!(
+            description.contains("Downloaded up to **Chapter 2** · 2. The Logbook"),
+            "{description}"
+        );
+        assert!(!description.contains("/chapters/"), "{description}");
     }
 
     #[test]
@@ -439,6 +464,7 @@ mod tests {
         let gave_up = embed(&NotifyEvent::GaveUp {
             job: JobId::new(3),
             target: work().into(),
+            url: Some(format!("https://archiveofourown.org/works/{}", work())),
             title: Some("A Deleted Fic".into()),
             kind: FailureKind::NotFound,
             message: "StoryDoesNotExist: ```gone```".into(),

@@ -187,6 +187,7 @@ pub fn build_worker_with(
         Ports {
             jobs: Arc::<PgStore>::clone(store),
             catalog: Arc::<PgStore>::clone(store),
+            links: Arc::<PgStore>::clone(store),
             metadata: Arc::<PgStore>::clone(store),
             downloader: Arc::new(downloader),
             library: Arc::new(FsLibrary::new(config.library.path.clone())),
@@ -312,6 +313,7 @@ pub fn build_mail(
         source,
         Arc::<PgStore>::clone(store),
         Arc::<PgStore>::clone(store),
+        Arc::<PgStore>::clone(store),
         clock,
         IngestConfig {
             allowed_senders: mail.allowed_senders.clone(),
@@ -424,6 +426,7 @@ pub async fn start_web(
     let deps = Arc::new(WebDeps {
         jobs: Arc::<PgStore>::clone(store),
         catalog: Arc::<PgStore>::clone(store),
+        links: Arc::<PgStore>::clone(store),
         metadata: Arc::<PgStore>::clone(store),
         listing: Arc::<PgStore>::clone(store),
         // The library's search index lives in memory, rebuilt when the library changes.
@@ -433,9 +436,11 @@ pub async fn start_web(
         )),
         admin: Arc::new(JobAdmin::new(
             Arc::<PgStore>::clone(store),
+            Arc::<PgStore>::clone(store),
             Arc::clone(&clock),
         )),
         library: Arc::new(fanfold_app::library::LibraryAdmin::new(
+            Arc::<PgStore>::clone(store),
             Arc::<PgStore>::clone(store),
             Arc::<PgStore>::clone(store),
             Arc::new(FsLibrary::new(config.library.path.clone())),
@@ -495,7 +500,8 @@ mod tests {
     use fanfold_domain::{
         failure::FailureKind,
         job::{JobSource, JobState},
-        work::WorkId,
+        source::Source,
+        work::Ao3WorkId,
     };
     use fanfold_testkit::memory::{
         FakeClock, FixedJitter, InMemoryJobs, InMemoryLibrary, InMemoryMail, RecordingNotifier,
@@ -519,6 +525,7 @@ mod tests {
             Ports {
                 jobs: jobs.clone(),
                 catalog: jobs.clone(),
+                links: jobs.clone(),
                 metadata: jobs.clone(),
                 downloader: downloader.clone(),
                 library: Arc::new(InMemoryLibrary::new()),
@@ -550,12 +557,15 @@ mod tests {
     }
 
     async fn enqueue(rig: &Rig, work: u64) {
+        use fanfold_app::ports::WorkLinks as _;
+        let ao3 = Ao3WorkId::new(work).unwrap();
+        let work = rig
+            .jobs
+            .work_for_or_create(Source::Ao3(ao3), SystemClock.now_for_tests())
+            .await
+            .unwrap();
         rig.jobs
-            .enqueue(
-                WorkId::new(work).unwrap().into(),
-                JobSource::Manual,
-                SystemClock.now_for_tests(),
-            )
+            .enqueue(work.into(), JobSource::Manual, SystemClock.now_for_tests())
             .await
             .unwrap();
     }
@@ -578,6 +588,7 @@ mod tests {
         MailRuntime {
             ingestor: Arc::new(Ingestor::new(
                 mail.clone(),
+                jobs.clone(),
                 jobs.clone(),
                 jobs.clone(),
                 Arc::new(FakeClock::at_secs(1_000)),

@@ -20,9 +20,25 @@ use crate::{
     error::{RepoError, StoreError},
     ports::{
         BookCatalog, Clock, EnqueueOutcome, JobFilter, JobRepository, LibraryStore, LogEntry,
-        LogLevel, MetadataStore,
+        LogLevel, MetadataStore, WorkLinks,
     },
 };
+
+/// Where `work` is downloaded from: the source chosen for it (with when it was chosen), else
+/// its first source. `None` for a work with no source at all.
+pub async fn download_source(
+    links: &dyn WorkLinks,
+    work: WorkId,
+) -> Result<Option<(Source, Option<SourceRecord>)>, RepoError> {
+    if let Some(chosen) = links.preferred(work).await? {
+        return Ok(Some((chosen.source, Some(chosen))));
+    }
+    Ok(links
+        .sources(work)
+        .await?
+        .first()
+        .map(|first| (*first, None)))
+}
 
 /// Largest number of active jobs looked at when checking what is queued or running.
 const MAX_ACTIVE: u32 = 10_000;
@@ -43,6 +59,10 @@ pub enum SourceError {
     InvalidUrl(#[from] SourceUrlError),
     #[error("{0} is downloading right now; try again when it finishes")]
     Busy(Target),
+    #[error("that link belongs to another work in your library (work {0})")]
+    OtherWork(WorkId),
+    #[error("that is another AO3 work: only this work's own AO3 link switches back to AO3")]
+    NotThisWork,
     #[error(transparent)]
     Repo(#[from] RepoError),
 }
@@ -85,6 +105,7 @@ pub struct DeletedSeries {
 pub struct LibraryAdmin {
     jobs: Arc<dyn JobRepository>,
     catalog: Arc<dyn BookCatalog>,
+    links: Arc<dyn WorkLinks>,
     library: Arc<dyn LibraryStore>,
     metadata: Arc<dyn MetadataStore>,
     clock: Arc<dyn Clock>,
@@ -101,6 +122,7 @@ impl LibraryAdmin {
     pub const fn new(
         jobs: Arc<dyn JobRepository>,
         catalog: Arc<dyn BookCatalog>,
+        links: Arc<dyn WorkLinks>,
         library: Arc<dyn LibraryStore>,
         metadata: Arc<dyn MetadataStore>,
         clock: Arc<dyn Clock>,
@@ -108,6 +130,7 @@ impl LibraryAdmin {
         Self {
             jobs,
             catalog,
+            links,
             library,
             metadata,
             clock,
@@ -184,14 +207,21 @@ impl LibraryAdmin {
     }
 
     /// Download `work` from `url` from now on (a Wattpad copy of the work, or the work's own
-    /// AO3 page to go back), and queue a download from there. The next download replaces the
-    /// stored book from scratch (see [`SourceRecord::predates`]); it keeps its path.
+    /// AO3 page to go back), and queue a download from there. The link is added to the work's
+    /// links. The next download replaces the stored book from scratch (see
+    /// [`SourceRecord::predates`]); it keeps its path.
     pub async fn change_source(
         &self,
         work: WorkId,
         url: &str,
     ) -> Result<SourceChanged, SourceError> {
-        let source = parse_source_url(url, work)?;
+        let source = parse_source_url(url)?;
+        match self.links.work_for(source).await? {
+            Some(owner) if owner != work => return Err(SourceError::OtherWork(owner)),
+            // Another AO3 work is not a copy of this one: AO3 links stay with their own work.
+            None if source.is_ao3() => return Err(SourceError::NotThisWork),
+            _ => {}
+        }
         let target = Target::Work(work);
         let active = self.active_jobs().await?;
         if let Some(job) = active
@@ -201,11 +231,14 @@ impl LibraryAdmin {
             return Err(SourceError::Busy(job.target));
         }
         let now = self.clock.now();
-        let current = self.catalog.source(work).await?.map(|r| r.source);
-        let changed = current.unwrap_or_default() != source;
+        let current = download_source(self.links.as_ref(), work)
+            .await?
+            .map(|(current, _)| current);
+        let changed = current != Some(source);
         if changed {
-            self.catalog
-                .set_source(
+            self.links.link(work, source, now).await?;
+            self.links
+                .set_preferred(
                     work,
                     &SourceRecord {
                         source,
@@ -232,7 +265,7 @@ impl LibraryAdmin {
             format!(
                 "the work now downloads from {}: {}",
                 source.name(),
-                source.url_for(work)
+                source.url()
             )
         } else {
             format!("the work already downloads from {}", source.name())

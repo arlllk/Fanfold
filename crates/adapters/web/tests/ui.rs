@@ -23,7 +23,7 @@ use fanfold_app::{
     admin::JobAdmin,
     ports::{
         BookCatalog, BookRecord, Clock, EnqueueOutcome, JobRepository, LogEntry, LogLevel,
-        SiteStatus, SiteStatusSource,
+        SiteStatus, SiteStatusSource, WorkLinks,
     },
     stats::WorkerStats,
 };
@@ -31,7 +31,8 @@ use fanfold_domain::{
     failure::FailureKind,
     job::{Job, JobId, JobSource},
     retry::RetryPolicy,
-    work::WorkId,
+    source::Source,
+    work::{Ao3WorkId, WorkId},
 };
 use fanfold_testkit::memory::{FakeClock, InMemoryJobs};
 use http_body_util::BodyExt;
@@ -77,14 +78,16 @@ fn rig_with(page_size: u32, moon_reader: MoonReaderButton) -> Rig {
     let deps = Arc::new(WebDeps {
         jobs: jobs.clone(),
         catalog: jobs.clone(),
+        links: jobs.clone(),
         metadata: jobs.clone(),
         listing: jobs.clone(),
         browser: Arc::new(fanfold_app::browse::LibraryBrowser::new(
             jobs.clone(),
             Arc::new(fanfold_adapter_search::TantivyIndexer),
         )),
-        admin: Arc::new(JobAdmin::new(jobs.clone(), clock.clone())),
+        admin: Arc::new(JobAdmin::new(jobs.clone(), jobs.clone(), clock.clone())),
         library: Arc::new(fanfold_app::library::LibraryAdmin::new(
+            jobs.clone(),
             jobs.clone(),
             jobs.clone(),
             library.clone(),
@@ -176,11 +179,19 @@ async fn post(app: &Router, path: &str, body: &str) -> Reply {
 }
 
 impl Rig {
+    /// The library's work for AO3 work `n`, as adding its link makes it.
+    async fn linked(&self, n: u64) -> WorkId {
+        self.jobs
+            .work_for_or_create(Source::Ao3(Ao3WorkId::new(n).unwrap()), self.clock.now())
+            .await
+            .unwrap()
+    }
+
     async fn queue(&self, work: u64) -> Job {
         match self
             .jobs
             .enqueue(
-                WorkId::new(work).unwrap().into(),
+                self.linked(work).await.into(),
                 JobSource::Mail,
                 self.clock.now(),
             )
@@ -195,7 +206,7 @@ impl Rig {
     async fn titled(&self, work: u64, title: &str) {
         self.jobs
             .upsert(&BookRecord {
-                work: WorkId::new(work).unwrap(),
+                work: self.linked(work).await,
                 file_name: format!("{title} [{work}].epub"),
                 title: title.to_owned(),
                 updated_at: self.clock.now(),

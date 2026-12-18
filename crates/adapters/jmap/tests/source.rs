@@ -381,6 +381,7 @@ fn ingestor(rig: &Rig, jobs: &Arc<InMemoryJobs>) -> Ingestor {
         rig.source.clone(),
         jobs.clone(),
         jobs.clone(),
+        jobs.clone(),
         rig.clock.clone() as Arc<dyn Clock>,
         IngestConfig {
             allowed_senders: vec!["archiveofourown.org".to_owned()],

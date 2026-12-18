@@ -11,7 +11,7 @@ use fanfold_domain::{
     failure::FailureKind,
     job::{JobId, Target},
     metadata::{Chapter, SeriesPart, Tag, TagKind, WorkFacts, WorkMetadata},
-    work::{SeriesId, WorkId},
+    work::{Ao3WorkId, SeriesId, parse_work_url},
 };
 use serde_json::{Value, json};
 
@@ -65,13 +65,14 @@ fn embed(event: &NotifyEvent, links: &Links) -> Value {
     match event {
         NotifyEvent::Downloaded {
             job,
-            work,
+            url,
             title,
             updated,
             details,
+            ..
         } => match details.as_deref() {
-            Some(details) => download(*job, *work, *updated, details, links),
-            None => bare_download(*job, *work, title, *updated, links),
+            Some(details) => download(*job, url, *updated, details, links),
+            None => bare_download(*job, url, title, *updated, links),
         },
         NotifyEvent::SeriesListed {
             job,
@@ -83,6 +84,7 @@ fn embed(event: &NotifyEvent, links: &Links) -> Value {
         NotifyEvent::GaveUp {
             job,
             target,
+            url,
             title,
             kind,
             message,
@@ -90,7 +92,7 @@ fn embed(event: &NotifyEvent, links: &Links) -> Value {
             max_attempts,
         } => gave_up(
             *job,
-            *target,
+            (*target, url.as_deref()),
             title.as_deref(),
             *kind,
             message,
@@ -133,7 +135,7 @@ fn series_listed(
 
 fn gave_up(
     job: JobId,
-    target: Target,
+    (target, url): (Target, Option<&str>),
     title: Option<&str>,
     kind: FailureKind,
     message: &str,
@@ -146,7 +148,7 @@ fn gave_up(
     json!({
         "author": { "name": "❌ Gave up" },
         "title": name,
-        "url": target.canonical_url(),
+        "url": url,
         "color": RED,
         "description": cap(&rows.join("\n")),
         "fields": [
@@ -197,13 +199,13 @@ fn recovered(down_since: Option<Timestamp>, at: Timestamp) -> Value {
     })
 }
 
-fn bare_download(job: JobId, work: WorkId, title: &str, updated: bool, links: &Links) -> Value {
+fn bare_download(job: JobId, url: &str, title: &str, updated: bool, links: &Links) -> Value {
     let mut rows = Vec::new();
     push_job_link(&mut rows, links, job);
     json!({
         "author": { "name": if updated { "🔄 Updated" } else { "📖 New book" } },
         "title": sanitize(title, MAX_TITLE),
-        "url": work.canonical_url(),
+        "url": url,
         "color": if updated { BLUE } else { GREEN },
         "description": cap(&rows.join("\n")),
     })
@@ -211,11 +213,13 @@ fn bare_download(job: JobId, work: WorkId, title: &str, updated: bool, links: &L
 
 fn download(
     job: JobId,
-    work: WorkId,
+    url: &str,
     updated: bool,
     details: &DownloadDetails,
     links: &Links,
 ) -> Value {
+    // Chapter links are AO3's, for a work downloaded from AO3.
+    let work = parse_work_url(url).ok();
     let m = &details.metadata;
     let f = &m.facts;
     let before = details.previous.as_ref().map(|p| &p.facts);
@@ -290,7 +294,7 @@ fn download(
     json!({
         "author": { "name": heading },
         "title": sanitize(&f.title, MAX_TITLE),
-        "url": work.canonical_url(),
+        "url": url,
         "color": color,
         "description": cap(&rows.join("\n")),
         "fields": fields,
@@ -328,7 +332,7 @@ fn series_line(part: &SeriesPart) -> String {
     }
 }
 
-fn chapter_label(work: WorkId, chapter: &Chapter) -> String {
+fn chapter_label(work: Option<Ao3WorkId>, chapter: &Chapter) -> String {
     let label = format!("chapter {}", chapter.number);
     let title = chapter.title.trim();
     let text = if title.is_empty() || title.eq_ignore_ascii_case(&label) {
@@ -336,8 +340,8 @@ fn chapter_label(work: WorkId, chapter: &Chapter) -> String {
     } else {
         format!("**Chapter {}** · {}", chapter.number, sanitize(title, 120))
     };
-    match chapter.ao3_id {
-        Some(id) => format!(
+    match work.zip(chapter.ao3_id) {
+        Some((work, id)) => format!(
             "[{}](https://archiveofourown.org/works/{work}/chapters/{id})",
             text.replace('[', "(").replace(']', ")")
         ),
@@ -345,7 +349,7 @@ fn chapter_label(work: WorkId, chapter: &Chapter) -> String {
     }
 }
 
-fn new_chapter_lines(work: WorkId, chapters: &[Chapter]) -> Vec<String> {
+fn new_chapter_lines(work: Option<Ao3WorkId>, chapters: &[Chapter]) -> Vec<String> {
     let mut rows: Vec<String> = Vec::new();
     let mut used = 0;
     for c in chapters.iter().take(MAX_LISTED_CHAPTERS) {

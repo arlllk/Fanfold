@@ -633,9 +633,13 @@ impl MetadataStore for PgStore {
         let ids: Vec<i64> = sqlx::query_scalar(
             "SELECT work_id FROM work_series WHERE series_id = $1 AND removed_in IS NULL
              UNION
-             SELECT unnest(works) FROM (
-                 SELECT works FROM series_versions WHERE series_id = $1 ORDER BY id DESC LIMIT 1
-             ) latest
+             SELECT l.work_id FROM (
+                 SELECT unnest(works) AS ao3 FROM (
+                     SELECT works FROM series_versions WHERE series_id = $1
+                     ORDER BY id DESC LIMIT 1
+                 ) latest
+             ) listed
+             JOIN work_links l ON l.site = 'ao3' AND l.site_id = listed.ao3::text
              ORDER BY 1",
         )
         .bind(series.to_i64())

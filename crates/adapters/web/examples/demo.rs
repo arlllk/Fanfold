@@ -67,9 +67,21 @@ fn ago(minutes: u64) -> Timestamp {
     .unwrap()
 }
 
+/// The library's work for AO3 work `n`, as adding its link makes it.
+async fn linked(repo: &InMemoryJobs, n: u64, at: Timestamp) -> WorkId {
+    let ao3 = fanfold_domain::work::Ao3WorkId::new(n).unwrap();
+    fanfold_app::ports::WorkLinks::work_for_or_create(
+        repo,
+        fanfold_domain::source::Source::Ao3(ao3),
+        at,
+    )
+    .await
+    .unwrap()
+}
+
 async fn title(repo: &InMemoryJobs, work: u64, title: &str, at: Timestamp) {
     repo.upsert(&BookRecord {
-        work: WorkId::new(work).unwrap(),
+        work: linked(repo, work, at).await,
         file_name: format!("{title} [{work}].epub"),
         title: title.to_owned(),
         updated_at: at,
@@ -108,7 +120,7 @@ async fn job(
 ) -> fanfold_domain::job::JobId {
     let t0 = ago(started_minutes_ago);
     let fanfold_app::ports::EnqueueOutcome::Created(created) = repo
-        .enqueue(WorkId::new(work).unwrap().into(), JobSource::Mail, t0)
+        .enqueue(linked(repo, work, t0).await.into(), JobSource::Mail, t0)
         .await
         .unwrap()
     else {
@@ -331,6 +343,7 @@ fn library_admin(
     Arc::new(fanfold_app::library::LibraryAdmin::new(
         repo.clone(),
         repo.clone(),
+        repo.clone(),
         Arc::new(fanfold_testkit::memory::InMemoryLibrary::new()),
         repo.clone(),
         clock.clone(),
@@ -432,10 +445,11 @@ async fn main() {
     let deps = Arc::new(WebDeps {
         jobs: repo.clone(),
         catalog: repo.clone(),
+        links: repo.clone(),
         metadata: repo.clone(),
         listing: repo.clone(),
         browser: browser(&repo),
-        admin: Arc::new(JobAdmin::new(repo.clone(), clock.clone())),
+        admin: Arc::new(JobAdmin::new(repo.clone(), repo.clone(), clock.clone())),
         library: library_admin(&repo, &clock),
         events: repo.clone(),
         site: Arc::new(Site(Mutex::new(status))),

@@ -37,7 +37,7 @@ struct Rig {
 fn rig() -> Rig {
     let jobs = Arc::new(InMemoryJobs::new());
     let clock = Arc::new(FakeClock::at_secs(1_000));
-    let admin = JobAdmin::new(jobs.clone(), clock.clone());
+    let admin = JobAdmin::new(jobs.clone(), jobs.clone(), clock.clone());
     Rig { jobs, clock, admin }
 }
 

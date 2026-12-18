@@ -34,7 +34,7 @@ In EPUB 3 as `<meta property="ao3:words">120000</meta>`; in EPUB 2 as
 
 | Property | Value |
 |---|---|
-| `ao3:work-id` | AO3's work number |
+| `ao3:work-id` | AO3's work number (left out for a work with no AO3 page) |
 | `ao3:rating` | e.g. `Teen And Up Audiences` |
 | `ao3:warning`, `ao3:category`, `ao3:fandom`, `ao3:relationship`, `ao3:character`, `ao3:freeform` | one tag each (*repeated*) |
 | `ao3:author` | `pseud (user)`, or `user` when they are the same (*repeated*) |

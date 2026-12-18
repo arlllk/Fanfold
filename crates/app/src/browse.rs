@@ -14,7 +14,7 @@ use std::{
 
 use fanfold_domain::{
     metadata::{Date, TagKind},
-    work::{SeriesId, WorkId},
+    work::{Ao3WorkId, SeriesId, WorkId},
 };
 use thiserror::Error;
 use tokio::sync::{Mutex, RwLock};
@@ -131,7 +131,10 @@ pub struct BookList {
 pub struct SeriesPartView {
     /// Its part number, when known.
     pub part: Option<u32>,
-    pub work: WorkId,
+    /// The work in the library's records, when it is known there (always, for a book).
+    pub work: Option<WorkId>,
+    /// AO3's number for it, when the series listing named it.
+    pub ao3: Option<Ao3WorkId>,
     /// The book, when it is in the library.
     pub entry: Option<LibraryEntry>,
     /// The work's title when it was ever observed (also for parts not in the library).
@@ -601,16 +604,18 @@ fn series_view(snapshot: &Snapshot, id: SeriesId, matches: impl Fn(WorkId) -> bo
             .find(|(e, _, _)| e.book.work == work)
             .and_then(|(_, part, _)| *part)
     };
-    let view = |work: WorkId, part: Option<u32>, title: Option<String>| {
-        let entry = snapshot.entry(work).cloned();
-        SeriesPartView {
-            part,
-            work,
-            matches: entry.is_some() && matches(work),
-            title: entry.as_ref().map(|e| e.title().to_owned()).or(title),
-            entry,
-        }
-    };
+    let view =
+        |work: Option<WorkId>, ao3: Option<Ao3WorkId>, part: Option<u32>, title: Option<String>| {
+            let entry = work.and_then(|w| snapshot.entry(w)).cloned();
+            SeriesPartView {
+                part,
+                work,
+                ao3,
+                matches: entry.is_some() && work.is_some_and(&matches),
+                title: entry.as_ref().map(|e| e.title().to_owned()).or(title),
+                entry,
+            }
+        };
     let mut parts: Vec<SeriesPartView> = match shelf.filter(|s| !s.listed.is_empty()) {
         // The listing's order, its position as the part number where the work says none.
         Some(listed) => {
@@ -618,23 +623,26 @@ fn series_view(snapshot: &Snapshot, id: SeriesId, matches: impl Fn(WorkId) -> bo
                 .listed
                 .iter()
                 .zip(1_u32..)
-                .map(|(w, n)| view(w.work, part_of(w.work).or(Some(n)), w.title.clone()))
+                .map(|(w, n)| {
+                    let part = w.work.and_then(part_of).or(Some(n));
+                    view(w.work, Some(w.ao3), part, w.title.clone())
+                })
                 .collect();
             // Books that say they belong but the last listing did not have yet.
             for (e, part, _) in &members {
-                if !parts.iter().any(|p| p.work == e.book.work) {
-                    parts.push(view(e.book.work, *part, None));
+                if !parts.iter().any(|p| p.work == Some(e.book.work)) {
+                    parts.push(view(Some(e.book.work), None, *part, None));
                 }
             }
             parts
         }
         None => members
             .iter()
-            .map(|(e, part, _)| view(e.book.work, *part, None))
+            .map(|(e, part, _)| view(Some(e.book.work), None, *part, None))
             .collect(),
     };
     if shelf.is_none_or(|s| s.listed.is_empty()) {
-        parts.sort_by_key(|p| (p.part.is_none(), p.part, p.work));
+        parts.sort_by_key(|p| (p.part.is_none(), p.part, p.work, p.ao3));
     }
     let books: Vec<&LibraryEntry> = parts.iter().filter_map(|p| p.entry.as_ref()).collect();
     SeriesView {

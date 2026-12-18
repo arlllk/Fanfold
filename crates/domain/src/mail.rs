@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, hash::Hash};
 
-use crate::work::{SeriesId, WorkId, parse_series_url, parse_work_url};
+use crate::work::{Ao3WorkId, SeriesId, parse_series_url, parse_work_url};
 
 /// Longest URL candidate considered; bounds work on hostile input.
 const MAX_URL_BYTES: usize = 2048;
@@ -18,7 +18,7 @@ const fn is_url_end(c: char) -> bool {
 /// All distinct AO3 work ids linked in `body` (plain text or HTML), in order of
 /// first appearance. Other links (series, users, unsubscribe) are ignored.
 #[must_use]
-pub fn extract_work_ids(body: &str) -> Vec<WorkId> {
+pub fn extract_work_ids(body: &str) -> Vec<Ao3WorkId> {
     extract(body, |url| parse_work_url(url).ok())
 }
 
@@ -76,7 +76,7 @@ mod tests {
     fn ids(body: &str) -> Vec<u64> {
         extract_work_ids(body)
             .into_iter()
-            .map(WorkId::get)
+            .map(Ao3WorkId::get)
             .collect()
     }
 

@@ -13,7 +13,7 @@ use fanfold_app::{
 };
 use fanfold_domain::{
     metadata::{Author, SeriesPart, Tag, WorkStats},
-    work::{SeriesId, WorkId},
+    work::{Ao3WorkId, SeriesId, WorkId},
 };
 use sqlx::postgres::PgRow;
 
@@ -238,16 +238,20 @@ impl LibraryCatalog for PgStore {
             .map(|r| get::<Vec<i64>>(r, "works"))
             .collect::<Result<Vec<_>, _>>()?
             .concat();
-        let titles: HashMap<i64, String> = sqlx::query(
-            "SELECT DISTINCT ON (work_id) work_id, title FROM work_versions
-             WHERE work_id = ANY($1) ORDER BY work_id, id DESC",
+        // The listing names AO3 works; the library knows some of them, by its own ids.
+        let known: HashMap<i64, (i64, Option<String>)> = sqlx::query(
+            "SELECT a.ao3, l.work_id,
+                    (SELECT v.title FROM work_versions v WHERE v.work_id = l.work_id
+                     ORDER BY v.id DESC LIMIT 1) AS title
+             FROM unnest($1::bigint[]) AS a (ao3)
+             JOIN work_links l ON l.site = 'ao3' AND l.site_id = a.ao3::text",
         )
         .bind(&listed)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| backend(&e))?
         .iter()
-        .map(|r| Ok((get(r, "work_id")?, get(r, "title")?)))
+        .map(|r| Ok((get(r, "ao3")?, (get(r, "work_id")?, get(r, "title")?))))
         .collect::<Result<_, RepoError>>()?;
         rows.iter()
             .map(|row| {
@@ -261,9 +265,16 @@ impl LibraryCatalog for PgStore {
                     listed: works
                         .into_iter()
                         .map(|w| {
+                            let found = known.get(&w);
                             Ok(SeriesWork {
-                                work: WorkId::from_i64(w).ok_or_else(|| corrupt("series works"))?,
-                                title: titles.get(&w).cloned(),
+                                ao3: Ao3WorkId::from_i64(w)
+                                    .ok_or_else(|| corrupt("series works"))?,
+                                work: found
+                                    .map(|(id, _)| {
+                                        WorkId::from_i64(*id).ok_or_else(|| corrupt("work_id"))
+                                    })
+                                    .transpose()?,
+                                title: found.and_then(|(_, title)| title.clone()),
                             })
                         })
                         .collect::<Result<_, RepoError>>()?,
