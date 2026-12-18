@@ -26,7 +26,10 @@ use tracing_subscriber::EnvFilter;
 
 fn init_logging() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    // Colours only for a person at a terminal: in a pod they are escape codes in the log.
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()));
     if std::env::var("FANFOLD_LOG_FORMAT").is_ok_and(|f| f == "json") {
         builder.json().init();
     } else {

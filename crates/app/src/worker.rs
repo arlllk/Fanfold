@@ -339,20 +339,6 @@ impl Worker {
         let (source, other_site) = self
             .source_for(job, work, record.as_ref().filter(|_| updated))
             .await?;
-        self.log(
-            job,
-            LogLevel::Info,
-            format!(
-                "{} {}",
-                if updated {
-                    "updating from"
-                } else {
-                    "downloading from"
-                },
-                source.url()
-            ),
-        )
-        .await;
         // A forced retry replaces the stored book instead of updating it: it may be the one
         // that was downloaded wrong. It keeps its path (below) for the e-reader.
         let existing = if job.force || other_site {
@@ -487,11 +473,8 @@ impl Worker {
             message: format!("{e}; the work downloads from {}", source.url()),
             log: String::new(),
         })?;
-        if !source.is_ao3() {
-            let url = source.url();
-            let line = format!("downloading from {}: {url}", source.name());
-            self.log(job, LogLevel::Info, line).await;
-        }
+        let line = format!("downloading from {}: {}", source.name(), source.url());
+        self.log(job, LogLevel::Info, line).await;
         let other_site = record
             .zip(stored)
             .is_some_and(|(changed, book)| changed.predates(book.updated_at));
