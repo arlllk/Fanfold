@@ -19,6 +19,7 @@ use fanfold_app::{
         EventSource, FinishError, Jitter, JobCounts, JobFilter, JobRepository, LibraryCatalog,
         LibraryEntry, LibraryRevision, LibraryStore, LogEntry, MailBatch, MailSource,
         MetadataStore, Notifier, NotifyEvent, Readiness, Recorded, SeriesShelf, SeriesWork,
+        WorkLinks,
     },
 };
 use fanfold_domain::{
@@ -29,9 +30,9 @@ use fanfold_domain::{
         Author, Changes, FollowSource, SeriesFacts, SeriesMetadata, SeriesPart, Tag, WorkFacts,
         WorkMetadata, WorkState, WorkStats, WorkVersionChanges, plan_work_update,
     },
-    source::SourceRecord,
+    source::{Source, SourceRecord},
     timestamp,
-    work::{SeriesId, WorkId},
+    work::{Ao3WorkId, FIRST_ALLOCATED, SeriesId, WorkId},
 };
 use tokio::sync::broadcast;
 
@@ -90,7 +91,11 @@ struct JobsState {
     jobs: BTreeMap<JobId, Job>,
     logs: HashMap<JobId, Vec<LogEntry>>,
     books: HashMap<WorkId, BookRecord>,
-    sources: HashMap<WorkId, SourceRecord>,
+    /// Every source, with its work, in the order they were linked.
+    links: Vec<(Source, WorkId)>,
+    preferred: HashMap<WorkId, SourceRecord>,
+    /// The last id allocated to a work not numbered after AO3 (0: none yet).
+    last_allocated: u64,
     works: HashMap<WorkId, MemWork>,
     series: HashMap<SeriesId, MemSeries>,
     next_version: u64,
@@ -490,13 +495,80 @@ impl BookCatalog for InMemoryJobs {
     async fn remove(&self, work: WorkId) -> Result<bool, RepoError> {
         Ok(self.state()?.books.remove(&work).is_some())
     }
+}
 
-    async fn source(&self, work: WorkId) -> Result<Option<SourceRecord>, RepoError> {
-        Ok(self.state()?.sources.get(&work).copied())
+impl JobsState {
+    fn work_for(&self, source: Source) -> Option<WorkId> {
+        self.links
+            .iter()
+            .find(|(s, _)| *s == source)
+            .map(|(_, work)| *work)
+    }
+}
+
+#[async_trait]
+impl WorkLinks for InMemoryJobs {
+    async fn work_for(&self, source: Source) -> Result<Option<WorkId>, RepoError> {
+        Ok(self.state()?.work_for(source))
     }
 
-    async fn set_source(&self, work: WorkId, record: &SourceRecord) -> Result<(), RepoError> {
-        self.state()?.sources.insert(work, *record);
+    async fn work_for_or_create(
+        &self,
+        source: Source,
+        _now: Timestamp,
+    ) -> Result<WorkId, RepoError> {
+        let mut state = self.state()?;
+        if let Some(work) = state.work_for(source) {
+            return Ok(work);
+        }
+        let work = if let Some(work) = source.ao3().and_then(WorkId::numbered_after) {
+            work
+        } else {
+            state.last_allocated = state.last_allocated.max(FIRST_ALLOCATED - 1) + 1;
+            WorkId::new(state.last_allocated)
+                .ok_or_else(|| RepoError::Backend("out of work ids".into()))?
+        };
+        state.links.push((source, work));
+        Ok(work)
+    }
+
+    async fn link(&self, work: WorkId, source: Source, _now: Timestamp) -> Result<(), RepoError> {
+        let mut state = self.state()?;
+        match state.work_for(source) {
+            Some(owner) if owner == work => Ok(()),
+            Some(owner) => Err(RepoError::Conflict(format!(
+                "{source} belongs to work {owner}"
+            ))),
+            None => {
+                state.links.push((source, work));
+                Ok(())
+            }
+        }
+    }
+
+    async fn sources(&self, work: WorkId) -> Result<Vec<Source>, RepoError> {
+        Ok(self
+            .state()?
+            .links
+            .iter()
+            .filter(|(_, w)| *w == work)
+            .map(|(s, _)| *s)
+            .collect())
+    }
+
+    async fn preferred(&self, work: WorkId) -> Result<Option<SourceRecord>, RepoError> {
+        Ok(self.state()?.preferred.get(&work).copied())
+    }
+
+    async fn set_preferred(&self, work: WorkId, record: &SourceRecord) -> Result<(), RepoError> {
+        let mut state = self.state()?;
+        if state.work_for(record.source) != Some(work) {
+            return Err(RepoError::Conflict(format!(
+                "{} is not a source of work {work}",
+                record.source
+            )));
+        }
+        state.preferred.insert(work, *record);
         Ok(())
     }
 }
@@ -615,13 +687,16 @@ impl LibraryCatalog for InMemoryJobs {
                     listed: listing.map_or_else(Vec::new, |f| {
                         f.works
                             .iter()
-                            .map(|w| SeriesWork {
-                                work: *w,
-                                title: state
-                                    .works
-                                    .get(w)
-                                    .and_then(|h| h.versions.last())
-                                    .map(|v| v.facts.title.clone()),
+                            .map(|ao3| {
+                                let work = state.work_for(Source::Ao3(*ao3));
+                                SeriesWork {
+                                    ao3: *ao3,
+                                    work,
+                                    title: work
+                                        .and_then(|w| state.works.get(&w))
+                                        .and_then(|h| h.versions.last())
+                                        .map(|v| v.facts.title.clone()),
+                                }
                             })
                             .collect()
                     }),
@@ -737,7 +812,12 @@ impl MetadataStore for InMemoryJobs {
             .map(|(id, _)| *id)
             .collect();
         if let Some((_, listing)) = state.series.get(&series).and_then(|s| s.versions.last()) {
-            members.extend(listing.works.iter().copied());
+            members.extend(
+                listing
+                    .works
+                    .iter()
+                    .filter_map(|ao3| state.work_for(Source::Ao3(*ao3))),
+            );
         }
         members.sort();
         members.dedup();
@@ -1018,7 +1098,7 @@ impl ScriptedDownloader {
                 name: name.to_owned(),
                 summary_html: String::new(),
                 complete: Some(false),
-                works: works.iter().filter_map(|w| WorkId::new(*w)).collect(),
+                works: works.iter().filter_map(|w| Ao3WorkId::new(*w)).collect(),
             },
             raw: serde_json::Value::Null,
         }));

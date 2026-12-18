@@ -15,7 +15,7 @@ use fanfold_domain::{
     Timestamp,
     metadata::{TagKind, WorkState},
     source::Source,
-    work::{SeriesId, WorkId},
+    work::{Ao3WorkId, SeriesId, WorkId},
 };
 use maud::{Markup, html};
 
@@ -777,7 +777,7 @@ fn part_cover(p: &fanfold_app::browse::SeriesPartView) -> Markup {
     html! {
         li class="flex w-24 shrink-0 flex-col gap-1.5 sm:w-28" {
             @if let Some(entry) = &p.entry {
-                a href=(format!("/library/{}", p.work)) class=(format!("block no-underline {}", if p.matches { "" } else { "opacity-45" }))
+                a href=(format!("/library/{}", entry.book.work)) class=(format!("block no-underline {}", if p.matches { "" } else { "opacity-45" }))
                   title=(entry.title()) {
                     (cover(entry, false))
                     span class="sr-only" { (entry.title()) }
@@ -952,17 +952,19 @@ pub fn series_content(m: &SeriesModel) -> Markup {
                         div class="flex min-w-0 flex-1 flex-col gap-0.5" {
                             span class="text-xs text-muted" { @if let Some(n) = p.part { "Part " (n) } }
                             @if let Some(entry) = &p.entry {
-                                a class="display truncate font-semibold" href=(format!("/library/{}", p.work)) { (entry.title()) }
+                                a class="display truncate font-semibold" href=(format!("/library/{}", entry.book.work)) { (entry.title()) }
                                 span class="flex flex-wrap items-center gap-1.5 text-xs text-muted" {
                                     (rating(entry)) (progress(entry))
                                     @if let Some(f) = &entry.facts { span { (short(f.words)) " words" } }
                                 }
                             } @else {
                                 span class="display truncate font-semibold text-muted" { (p.title.as_deref().unwrap_or("A part not in your library")) }
-                                span class="text-xs text-muted" { "Not in your library · " a href=(p.work.canonical_url()) target="_blank" rel="noreferrer noopener" { "work " (p.work) } }
+                                @if let Some(ao3) = p.ao3 {
+                                    span class="text-xs text-muted" { "Not in your library · " a href=(ao3.canonical_url()) target="_blank" rel="noreferrer noopener" { "work " (ao3) } }
+                                }
                             }
                         }
-                        @if p.entry.is_none() { (download_form(&p.work.canonical_url(), "Download", false)) }
+                        @if p.entry.is_none() && let Some(ao3) = p.ao3 { (download_form(&ao3.canonical_url(), "Download", false)) }
                     }
                 }
             }
@@ -1000,8 +1002,10 @@ pub struct BookModel {
     pub entry: LibraryEntry,
     /// Everything recorded about the work (all its tags, its chapters).
     pub state: Option<WorkState>,
-    /// Where the work is downloaded from.
-    pub source: Source,
+    /// Where the work is downloaded from (`None`: from nowhere, it has no link).
+    pub source: Option<Source>,
+    /// The work on AO3, when it has a page there.
+    pub ao3: Option<Ao3WorkId>,
     pub moon_reader: MoonReaderButton,
 }
 
@@ -1041,8 +1045,11 @@ fn stat(label: &str, value: Option<String>) -> Markup {
 }
 
 /// Cover, title, byline, badges and the actions.
-fn work_head(entry: &LibraryEntry, moon_reader: MoonReaderButton) -> Markup {
-    let work = entry.book.work;
+fn work_head(
+    entry: &LibraryEntry,
+    ao3: Option<Ao3WorkId>,
+    moon_reader: MoonReaderButton,
+) -> Markup {
     html! {
         header class="work-head flex flex-col gap-5 sm:flex-row sm:items-start" {
             (cover(entry, true))
@@ -1067,8 +1074,11 @@ fn work_head(entry: &LibraryEntry, moon_reader: MoonReaderButton) -> Markup {
                     }
                 }
                 div class="actions mt-2 flex flex-wrap gap-2" {
-                    a class="btn" href=(work.canonical_url()) target="_blank" rel="noreferrer noopener" { "Open on AO3" }
-                    (download_form(&work.canonical_url(), "Check for updates", true))
+                    @if let Some(ao3) = ao3 {
+                        a class="btn" href=(ao3.canonical_url()) target="_blank" rel="noreferrer noopener" { "Open on AO3" }
+                        // Queues the work, which downloads from wherever it downloads from.
+                        (download_form(&ao3.canonical_url(), "Check for updates", true))
+                    }
                     @match moon_reader {
                         // `androidOnly` reveals it on Android; hidden elsewhere and without scripts.
                         MoonReaderButton::Android => {
@@ -1136,7 +1146,7 @@ pub fn book_content(m: &BookModel) -> Markup {
     html! {
         a class="back text-sm" href="/library" { "← Library" }
         article class="work flex flex-col gap-8" {
-            (work_head(entry, m.moon_reader))
+            (work_head(entry, m.ao3, m.moon_reader))
 
             @if let Some(f) = facts {
                 @let paragraphs = summary_paragraphs(&f.summary_html);
@@ -1188,7 +1198,7 @@ pub fn book_content(m: &BookModel) -> Markup {
                 }
             }
 
-            (source_section(work, m.source))
+            (source_section(work, m.source, m.ao3))
 
             (danger_zone(
                 &format!("/works/{work}/delete"),
@@ -1202,14 +1212,18 @@ pub fn book_content(m: &BookModel) -> Markup {
 
 /// Where the work downloads from, and the form that points it somewhere else: a Wattpad
 /// copy of a work deleted from AO3, or back to AO3.
-fn source_section(work: WorkId, source: Source) -> Markup {
-    let url = source.url_for(work);
+fn source_section(work: WorkId, source: Option<Source>, ao3: Option<Ao3WorkId>) -> Markup {
     html! {
         section class="source flex flex-col gap-2 text-sm" {
             h2 class="eyebrow" { "Downloads from" }
-            p {
-                span class="font-semibold" { (source.name()) } " · "
-                a class="mono break-all" href=(url) target="_blank" rel="noreferrer noopener" { (url) }
+            @if let Some(source) = source {
+                @let url = source.url();
+                p {
+                    span class="font-semibold" { (source.name()) } " · "
+                    a class="mono break-all" href=(url) target="_blank" rel="noreferrer noopener" { (url) }
+                }
+            } @else {
+                p class="text-muted" { "Nowhere: the work has no link to download it from." }
             }
             details class="group rounded-lg border border-rule px-4 py-2" {
                 summary class="cursor-pointer text-muted select-none group-open:text-ink" {
@@ -1231,9 +1245,9 @@ fn source_section(work: WorkId, source: Source) -> Markup {
                             button class="btn btn-primary shrink-0" type="submit" { "Use this link" }
                         }
                     }
-                    @if !source.is_ao3() {
+                    @if let Some(ao3) = ao3.filter(|_| source.is_some_and(|s| !s.is_ao3())) {
                         form method="post" action=(format!("/works/{work}/source")) {
-                            input type="hidden" name="url" value=(work.canonical_url());
+                            input type="hidden" name="url" value=(ao3.canonical_url());
                             button class="btn" type="submit" { "Back to AO3" }
                         }
                     }

@@ -79,6 +79,8 @@ pub struct HistoryModel {
 pub struct JobModel {
     pub now: Timestamp,
     pub site: SiteStatus,
+    /// The page the job fetches, with its site's name.
+    pub page: Option<(&'static str, String)>,
     pub row: JobRow,
     pub book: Option<BookRecord>,
     pub logs: Vec<LogEntry>,
@@ -756,7 +758,9 @@ pub fn job_content(m: &JobModel) -> Markup {
                             @if m.row.title.is_some() {
                                 span class="mono text-muted" { (if m.row.is_series() { "" } else { "work " }) (m.row.id_label()) }
                             }
-                            a href=(job.target.canonical_url()) rel="noopener noreferrer" { "Open on AO3" }
+                            @if let Some((site, url)) = &m.page {
+                                a href=(url) rel="noopener noreferrer" { "Open on " (site) }
+                            }
                         }
                         dl class="facts divide-y divide-rule text-sm" {
                             (fact("Source", &html! { (source_label(job.source)) }))

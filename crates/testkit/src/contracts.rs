@@ -11,7 +11,7 @@ use fanfold_app::{
     ports::{
         BookCatalog, BookRecord, CursorStore, EnqueueOutcome, Event, EventSource, JobCounts,
         JobFilter, JobRepository, LibraryCatalog, LibraryRevision, LogEntry, LogLevel,
-        MetadataStore, SeriesShelf, SeriesWork,
+        MetadataStore, SeriesShelf, SeriesWork, WorkLinks,
     },
 };
 use fanfold_domain::{
@@ -24,7 +24,7 @@ use fanfold_domain::{
     },
     retry::RetryPolicy,
     source::{Source, SourceRecord, WattpadStoryId},
-    work::{SeriesId, WorkId},
+    work::{Ao3WorkId, FIRST_ALLOCATED, SeriesId, WorkId},
 };
 
 fn t(secs: i64) -> Timestamp {
@@ -33,6 +33,21 @@ fn t(secs: i64) -> Timestamp {
 
 fn work(n: u64) -> WorkId {
     WorkId::new(n).unwrap()
+}
+
+fn ao3(n: u64) -> Ao3WorkId {
+    Ao3WorkId::new(n).unwrap()
+}
+
+/// Link AO3 work `n` to the library's work of the same number, as adding its link does.
+async fn known(links: &dyn WorkLinks, n: u64) {
+    assert_eq!(
+        links
+            .work_for_or_create(Source::Ao3(ao3(n)), t(0))
+            .await
+            .unwrap(),
+        work(n)
+    );
 }
 
 const POLICY: RetryPolicy = RetryPolicy {
@@ -722,8 +737,12 @@ fn unwrap_created(outcome: EnqueueOutcome) -> fanfold_domain::job::Job {
 }
 
 /// What the library listing reads from: the books, and the recorded metadata.
-pub trait LibraryFixture: BookCatalog + MetadataStore + LibraryCatalog {}
-impl<T: BookCatalog + MetadataStore + LibraryCatalog> LibraryFixture for T {}
+pub trait LibraryFixture: BookCatalog + MetadataStore + LibraryCatalog + WorkLinks {}
+impl<T: BookCatalog + MetadataStore + LibraryCatalog + WorkLinks> LibraryFixture for T {}
+
+/// The metadata store, with the links that map a series listing's AO3 numbers to works.
+pub trait MetadataFixture: MetadataStore + WorkLinks {}
+impl<T: MetadataStore + WorkLinks> MetadataFixture for T {}
 
 /// Run every [`LibraryCatalog`] contract against fresh instances from `make`.
 pub async fn library_catalog<F, Fut>(make: F)
@@ -904,7 +923,7 @@ async fn the_revision_moves_whenever_the_shelf_may_have_changed(store: &dyn Libr
                     name: "Five".into(),
                     summary_html: String::new(),
                     complete: Some(false),
-                    works: vec![work(1)],
+                    works: vec![ao3(1)],
                 },
                 raw: serde_json::json!({}),
             },
@@ -943,6 +962,9 @@ async fn the_series_shelf_has_followed_series_and_those_of_books(store: &dyn Lib
         .follow_series(series_id(2_000_001), FollowSource::Mail, t(300))
         .await
         .unwrap();
+    // Works 4 and 1 are known to the library; AO3's work 9 is not.
+    known(store, 4).await;
+    known(store, 1).await;
     store
         .record_series(
             &SeriesMetadata {
@@ -951,7 +973,7 @@ async fn the_series_shelf_has_followed_series_and_those_of_books(store: &dyn Lib
                     name: "The Harbor Saga (listed)".into(),
                     summary_html: "<p>Sea.</p>".into(),
                     complete: Some(true),
-                    works: vec![work(4), work(1), work(9)],
+                    works: vec![ao3(4), ao3(1), ao3(9)],
                 },
                 raw: serde_json::json!({}),
             },
@@ -971,15 +993,18 @@ async fn the_series_shelf_has_followed_series_and_those_of_books(store: &dyn Lib
             complete: Some(true),
             listed: vec![
                 SeriesWork {
-                    work: work(4),
+                    ao3: ao3(4),
+                    work: Some(work(4)),
                     title: Some("The Keeper and the Logbook".into())
                 },
                 SeriesWork {
-                    work: work(1),
+                    ao3: ao3(1),
+                    work: Some(work(1)),
                     title: Some("Alpha Light".into())
                 },
                 SeriesWork {
-                    work: work(9),
+                    ao3: ao3(9),
+                    work: None,
                     title: None
                 },
             ],
@@ -1065,31 +1090,75 @@ where
     assert_eq!(titles[&work(1)], "Newer");
     assert_eq!(titles[&work(2)], "Other");
     assert!(catalog.titles(&[]).await.unwrap().is_empty());
+}
 
-    // A work's source: absent until set, replaced by the next one, kept per work, and kept
-    // when the book goes (it belongs to the work, not to the file).
-    let sources = make().await;
-    assert_eq!(sources.source(work(1)).await.unwrap(), None);
-    let wattpad = SourceRecord {
-        source: Source::Wattpad(WattpadStoryId::new(i64::MAX as u64).unwrap()),
-        changed_at: t(3),
-    };
-    sources.set_source(work(1), &wattpad).await.unwrap();
-    assert_eq!(sources.source(work(1)).await.unwrap(), Some(wattpad));
-    assert_eq!(sources.source(work(2)).await.unwrap(), None);
-    let back = SourceRecord {
-        source: Source::Ao3,
-        changed_at: t(4),
-    };
-    sources.set_source(work(1), &back).await.unwrap();
-    assert_eq!(sources.source(work(1)).await.unwrap(), Some(back));
-    sources.upsert(&record).await.unwrap();
-    assert!(sources.remove(work(1)).await.unwrap());
-    assert_eq!(
-        sources.source(work(1)).await.unwrap(),
-        Some(back),
-        "removing the book keeps the work's source"
+/// Run the [`WorkLinks`] contract against fresh instances from `make`.
+pub async fn work_links<F, Fut>(make: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<dyn WorkLinks>>,
+{
+    let links = make().await;
+    let first = Source::Ao3(ao3(10_000_001));
+    let wattpad = Source::Wattpad(WattpadStoryId::new(i64::MAX as u64).unwrap());
+    let other = Source::Wattpad(WattpadStoryId::new(55).unwrap());
+    assert_eq!(links.work_for(first).await.unwrap(), None);
+    assert_eq!(links.sources(work(10_000_001)).await.unwrap(), vec![]);
+
+    // A work first added from AO3 is numbered after it; anything else is allocated.
+    let keeper = links.work_for_or_create(first, t(1)).await.unwrap();
+    assert_eq!(keeper, work(10_000_001));
+    assert_eq!(links.work_for_or_create(first, t(2)).await.unwrap(), keeper);
+    assert_eq!(links.work_for(first).await.unwrap(), Some(keeper));
+    let fresh = links.work_for_or_create(other, t(3)).await.unwrap();
+    assert!(fresh.get() >= FIRST_ALLOCATED, "{fresh}");
+    let next = links
+        .work_for_or_create(Source::Ao3(ao3(FIRST_ALLOCATED + 5)), t(4))
+        .await
+        .unwrap();
+    assert!(
+        next > fresh,
+        "an AO3 number in the allocated range is not taken as is"
     );
+
+    // More sources for a work; a source never belongs to two works.
+    links.link(keeper, wattpad, t(5)).await.unwrap();
+    links.link(keeper, wattpad, t(6)).await.unwrap();
+    assert_eq!(links.work_for(wattpad).await.unwrap(), Some(keeper));
+    assert_eq!(links.sources(keeper).await.unwrap(), vec![first, wattpad]);
+    assert!(matches!(
+        links.link(fresh, wattpad, t(7)).await,
+        Err(RepoError::Conflict(_))
+    ));
+    assert_eq!(links.sources(fresh).await.unwrap(), vec![other]);
+
+    // The preferred source: none until chosen, one of the work's own, replaced by the next.
+    assert_eq!(links.preferred(keeper).await.unwrap(), None);
+    let chosen = SourceRecord {
+        source: wattpad,
+        changed_at: t(8),
+    };
+    links.set_preferred(keeper, &chosen).await.unwrap();
+    assert_eq!(links.preferred(keeper).await.unwrap(), Some(chosen));
+    assert_eq!(links.preferred(fresh).await.unwrap(), None);
+    assert!(matches!(
+        links
+            .set_preferred(
+                keeper,
+                &SourceRecord {
+                    source: other,
+                    changed_at: t(9),
+                },
+            )
+            .await,
+        Err(RepoError::Conflict(_))
+    ));
+    let back = SourceRecord {
+        source: first,
+        changed_at: t(10),
+    };
+    links.set_preferred(keeper, &back).await.unwrap();
+    assert_eq!(links.preferred(keeper).await.unwrap(), Some(back));
 }
 
 /// Run the [`CursorStore`] contract against fresh instances from `make`.
@@ -1213,7 +1282,7 @@ fn jiff_date(y: i16, m: i8, d: i8) -> fanfold_domain::metadata::Date {
 pub async fn metadata_store<F, Fut>(make: F)
 where
     F: Fn() -> Fut,
-    Fut: Future<Output = Arc<dyn MetadataStore>>,
+    Fut: Future<Output = Arc<dyn MetadataFixture>>,
 {
     versions_are_written_only_for_changes(&*make().await).await;
     spans_follow_what_the_site_shows(&*make().await).await;
@@ -1387,7 +1456,7 @@ async fn series_are_followed_once_and_named(store: &dyn MetadataStore) {
             name: "The Harbor Saga".into(),
             summary_html: String::new(),
             complete: Some(false),
-            works: vec![work(1), work(2)],
+            works: vec![ao3(1), ao3(2)],
         },
         raw: serde_json::json!({"name": "The Harbor Saga"}),
     };
@@ -1406,7 +1475,7 @@ async fn series_are_followed_once_and_named(store: &dyn MetadataStore) {
             .new_version
     );
     let mut grown = listing.clone();
-    grown.facts.works.push(work(3));
+    grown.facts.works.push(ao3(3));
     assert!(
         store
             .record_series(&grown, t(12), None)
@@ -1432,7 +1501,7 @@ async fn series_are_followed_once_and_named(store: &dyn MetadataStore) {
     assert_eq!(names.get(&c), None);
 }
 
-async fn a_series_can_be_unfollowed_and_knows_its_members(store: &dyn MetadataStore) {
+async fn a_series_can_be_unfollowed_and_knows_its_members(store: &dyn MetadataFixture) {
     let saga = series_id(2_000_001);
     assert!(
         !store.unfollow_series(saga).await.unwrap(),
@@ -1455,7 +1524,7 @@ async fn a_series_can_be_unfollowed_and_knows_its_members(store: &dyn MetadataSt
                     name: "The Harbor Saga".into(),
                     summary_html: String::new(),
                     complete: None,
-                    works: vec![work(7), work(5)],
+                    works: vec![ao3(7), ao3(5), ao3(8)],
                 },
                 raw: serde_json::Value::Null,
             },
@@ -1464,12 +1533,14 @@ async fn a_series_can_be_unfollowed_and_knows_its_members(store: &dyn MetadataSt
         )
         .await
         .unwrap();
+    known(store, 7).await;
+    known(store, 5).await;
     let mut members = store.series_members(saga).await.unwrap();
     members.sort();
     assert_eq!(
         members,
         [work(5), work(7)],
-        "page and listing, no duplicates"
+        "page and listing, no duplicates; AO3's work 8 is no work of the library"
     );
     assert_eq!(
         store.series_members(series_id(1)).await.unwrap(),
@@ -1550,7 +1621,13 @@ mod tests {
 
     #[tokio::test]
     async fn in_memory_metadata_store_honours_the_contract() {
-        metadata_store(|| async { Arc::new(InMemoryJobs::new()) as Arc<dyn MetadataStore> }).await;
+        metadata_store(|| async { Arc::new(InMemoryJobs::new()) as Arc<dyn MetadataFixture> })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn in_memory_work_links_honour_the_contract() {
+        work_links(|| async { Arc::new(InMemoryJobs::new()) as Arc<dyn WorkLinks> }).await;
     }
 
     #[tokio::test]

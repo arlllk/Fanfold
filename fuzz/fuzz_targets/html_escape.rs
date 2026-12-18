@@ -43,6 +43,8 @@ fn render(text: &str) -> Option<String> {
     let detail = JobModel {
         now,
         site: SiteStatus::Healthy,
+        // The page's address goes into an attribute.
+        page: Some(("AO3", text.to_owned())),
         book: Some(BookRecord {
             work,
             file_name: text.to_owned(),

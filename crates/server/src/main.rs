@@ -5,7 +5,7 @@ use std::{io::Write as _, process::ExitCode, sync::Arc, time::Duration};
 use fanfold_adapter_fanficfare::runner::TokioProcessRunner;
 use fanfold_adapter_postgres::events::PgEvents;
 use fanfold_app::{
-    ports::{Clock, JobRepository},
+    ports::{Clock, JobRepository, WorkLinks},
     stats::MailStats,
 };
 use fanfold_domain::{
@@ -69,16 +69,19 @@ async fn run() -> Result<(), StartupError> {
             Ok(())
         }
         Command::Enqueue(url) => {
-            let target = match parse_ao3_link(&url)
-                .map_err(|e| StartupError::Usage(format!("{url}: {e}")))?
-            {
-                Ao3Link::Work(work) => Target::Work(work),
+            let link =
+                parse_ao3_link(&url).map_err(|e| StartupError::Usage(format!("{url}: {e}")))?;
+            let store = connect_store(&config, &secrets).await?;
+            let now = SystemClock.now();
+            let target = match link {
+                Ao3Link::Work(ao3) => Target::Work(
+                    store
+                        .work_for_or_create(fanfold_domain::source::Source::Ao3(ao3), now)
+                        .await?,
+                ),
                 Ao3Link::Series(series) => Target::Series(series),
             };
-            let store = connect_store(&config, &secrets).await?;
-            let outcome = store
-                .enqueue(target, JobSource::Manual, SystemClock.now())
-                .await?;
+            let outcome = store.enqueue(target, JobSource::Manual, now).await?;
             say(&format!("{outcome:?}"));
             Ok(())
         }

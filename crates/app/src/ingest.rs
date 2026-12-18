@@ -6,11 +6,14 @@ use fanfold_domain::{
     job::{JobSource, Target},
     mail::{extract_series_ids, extract_work_ids},
     metadata::FollowSource,
+    source::Source,
 };
 
 use crate::{
     error::AppError,
-    ports::{Clock, EnqueueOutcome, JobRepository, MailMessage, MailSource, MetadataStore},
+    ports::{
+        Clock, EnqueueOutcome, JobRepository, MailMessage, MailSource, MetadataStore, WorkLinks,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +39,7 @@ pub struct IngestReport {
 pub struct Ingestor {
     mail: Arc<dyn MailSource>,
     jobs: Arc<dyn JobRepository>,
+    links: Arc<dyn WorkLinks>,
     metadata: Arc<dyn MetadataStore>,
     clock: Arc<dyn Clock>,
     config: IngestConfig,
@@ -84,6 +88,7 @@ impl Ingestor {
     pub fn new(
         mail: Arc<dyn MailSource>,
         jobs: Arc<dyn JobRepository>,
+        links: Arc<dyn WorkLinks>,
         metadata: Arc<dyn MetadataStore>,
         clock: Arc<dyn Clock>,
         config: IngestConfig,
@@ -91,6 +96,7 @@ impl Ingestor {
         Self {
             mail,
             jobs,
+            links,
             metadata,
             clock,
             config,
@@ -143,10 +149,12 @@ impl Ingestor {
             report.truncated_links += ids.len() - self.config.max_links_per_message;
             ids.truncate(self.config.max_links_per_message);
         }
-        for work in ids {
+        for ao3 in ids {
+            let now = self.clock.now();
+            let work = self.links.work_for_or_create(Source::Ao3(ao3), now).await?;
             match self
                 .jobs
-                .enqueue(Target::Work(work), JobSource::Mail, self.clock.now())
+                .enqueue(Target::Work(work), JobSource::Mail, now)
                 .await?
             {
                 EnqueueOutcome::Created(job) => {
@@ -165,6 +173,7 @@ mod tests {
     use fanfold_domain::{
         Timestamp,
         job::{Job, JobId},
+        work::WorkId,
     };
 
     use super::*;
@@ -172,6 +181,7 @@ mod tests {
         error::{MailError, RepoError},
         ports::{
             Checkpoint, MailBatch, MockClock, MockJobRepository, MockMailSource, MockMetadataStore,
+            MockWorkLinks,
         },
     };
 
@@ -202,6 +212,18 @@ mod tests {
     /// For messages without series links: the store must not be touched.
     fn no_series() -> Arc<MockMetadataStore> {
         Arc::new(MockMetadataStore::new())
+    }
+
+    /// Every AO3 work is the library's work of the same number.
+    fn links() -> Arc<MockWorkLinks> {
+        let mut links = MockWorkLinks::new();
+        links.expect_work_for_or_create().returning(|source, _| {
+            Ok(source
+                .ao3()
+                .and_then(WorkId::numbered_after)
+                .expect("an AO3 work"))
+        });
+        Arc::new(links)
     }
 
     fn clock() -> Arc<MockClock> {
@@ -287,6 +309,7 @@ mod tests {
         let ingestor = Ingestor::new(
             Arc::new(mail),
             Arc::new(jobs),
+            links(),
             no_series(),
             clock(),
             config(),
@@ -312,6 +335,7 @@ mod tests {
         let ingestor = Ingestor::new(
             Arc::new(mail),
             Arc::new(jobs),
+            links(),
             no_series(),
             clock(),
             config(),
@@ -329,6 +353,7 @@ mod tests {
         let ingestor = Ingestor::new(
             Arc::new(mail),
             Arc::new(jobs),
+            links(),
             no_series(),
             clock(),
             config(),
@@ -368,6 +393,7 @@ mod tests {
         let ingestor = Ingestor::new(
             Arc::new(mail),
             Arc::new(jobs),
+            links(),
             no_series(),
             clock(),
             config(),
@@ -406,6 +432,7 @@ mod tests {
         let ingestor = Ingestor::new(
             Arc::new(mail),
             Arc::new(jobs),
+            links(),
             no_series(),
             clock(),
             config(),

@@ -108,7 +108,16 @@ async fn cursor_store_contract() {
 #[ignore = "needs PostgreSQL (TEST_DATABASE_URL)"]
 async fn metadata_store_contract() {
     fanfold_testkit::contracts::metadata_store(|| async {
-        Arc::new(fresh_store().await) as Arc<dyn MetadataStore>
+        Arc::new(fresh_store().await) as Arc<dyn fanfold_testkit::contracts::MetadataFixture>
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (TEST_DATABASE_URL)"]
+async fn work_links_contract() {
+    fanfold_testkit::contracts::work_links(|| async {
+        Arc::new(fresh_store().await) as Arc<dyn fanfold_app::ports::WorkLinks>
     })
     .await;
 }
@@ -225,4 +234,95 @@ async fn migration_0006_upgrades_an_existing_database() {
         None,
         "books start afresh under the new layout"
     );
+}
+
+/// Migration 0011 links every work known so far to the AO3 work of its number, keeps the
+/// Wattpad stories chosen, and lets a story chosen for two works stay with the first.
+#[tokio::test]
+#[ignore = "needs PostgreSQL (TEST_DATABASE_URL)"]
+async fn migration_0011_links_existing_works() {
+    use fanfold_app::ports::WorkLinks;
+    use fanfold_domain::{
+        source::{Source, WattpadStoryId},
+        work::{Ao3WorkId, FIRST_ALLOCATED, WorkId},
+    };
+
+    let admin_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let admin = PgConnectOptions::from_str(&admin_url).unwrap();
+    let name = format!("fanfold_upgrade11_{}", std::process::id());
+    let mut conn = admin.connect().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let pool = PgPoolOptions::new()
+        .connect_with(admin.database(&name))
+        .await
+        .unwrap();
+
+    let all = sqlx::migrate!("./migrations");
+    let mut before = sqlx::migrate!("./migrations");
+    before.migrations = all
+        .migrations
+        .iter()
+        .filter(|m| m.version < 11)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    before.run(&pool).await.unwrap();
+    for sql in [
+        // Work 1: a job only. Work 2: a book. Work 3: observed. Series 9: not a work.
+        "INSERT INTO jobs (target_kind, target_id, source, state, attempt, next_attempt_at_ms, created_at_ms, updated_at_ms)
+         VALUES ('work', 1, 'mail', 'succeeded', 0, 1, 1, 1), ('series', 9, 'mail', 'succeeded', 0, 1, 1, 1)",
+        "INSERT INTO books (work_id, file_name, title, updated_at_ms) VALUES (2, 'single/a/Two [2].epub', 'Two', 1)",
+        "INSERT INTO works (work_id, first_seen_at_ms, last_checked_at_ms) VALUES (3, 1, 1)",
+        // Works 2 and 4 both chose story 77 (2 first); work 3 went back to AO3.
+        "INSERT INTO work_sources (work_id, site, site_id, changed_at_ms)
+         VALUES (2, 'wattpad', 77, 10), (4, 'wattpad', 77, 20), (3, 'ao3', NULL, 30)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    let store = PgStore::from_pool(pool);
+    store.migrate().await.unwrap();
+    let work = |n| WorkId::new(n).unwrap();
+    let ao3 = |n| Source::Ao3(Ao3WorkId::new(n).unwrap());
+    let copy = Source::Wattpad(WattpadStoryId::new(77).unwrap());
+    for n in 1..=4 {
+        assert_eq!(
+            store.work_for(ao3(n)).await.unwrap(),
+            Some(work(n)),
+            "work {n}"
+        );
+    }
+    assert_eq!(
+        store.work_for(ao3(9)).await.unwrap(),
+        None,
+        "a series is no work"
+    );
+    assert_eq!(store.sources(work(2)).await.unwrap(), vec![ao3(2), copy]);
+    assert_eq!(
+        store.preferred(work(2)).await.unwrap().map(|r| r.source),
+        Some(copy)
+    );
+    assert_eq!(store.work_for(copy).await.unwrap(), Some(work(2)));
+    assert_eq!(
+        store.preferred(work(4)).await.unwrap(),
+        None,
+        "the copy stays with the work that chose it first"
+    );
+    assert_eq!(store.sources(work(4)).await.unwrap(), vec![ao3(4)]);
+    assert_eq!(
+        store.preferred(work(3)).await.unwrap().map(|r| r.source),
+        Some(ao3(3))
+    );
+    let fresh = store
+        .work_for_or_create(
+            Source::Wattpad(WattpadStoryId::new(5).unwrap()),
+            fanfold_domain::timestamp::from_millis(1).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fresh.get(), FIRST_ALLOCATED);
 }

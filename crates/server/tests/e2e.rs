@@ -18,12 +18,13 @@ use std::{collections::HashMap, io, path::Path, str::FromStr, sync::Arc};
 use fanfold_adapter_fanficfare::runner::TokioProcessRunner;
 use fanfold_adapter_postgres::PgStore;
 use fanfold_app::{
-    ports::{BookCatalog, Clock, EnqueueOutcome, JobRepository},
+    ports::{BookCatalog, Clock, EnqueueOutcome, JobRepository, WorkLinks},
     worker::{Outcome, Tick},
 };
 use fanfold_domain::{
     job::{JobSource, JobState},
-    work::WorkId,
+    source::Source,
+    work::{Ao3WorkId, WorkId},
 };
 use fanfold_server::{
     config::Config,
@@ -35,6 +36,14 @@ use sqlx::{
     ConnectOptions, Connection,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
+
+/// The library's work for AO3 work `n`, as adding its link makes it.
+async fn linked(store: &PgStore, n: u64) -> WorkId {
+    store
+        .work_for_or_create(Source::Ao3(Ao3WorkId::new(n).unwrap()), SystemClock.now())
+        .await
+        .unwrap()
+}
 
 struct Env(HashMap<&'static str, &'static str>);
 
@@ -149,7 +158,7 @@ personal_ini = "{ini}"
     }
 
     // 1. First download.
-    let work = WorkId::new(42).unwrap();
+    let work = linked(&store, 42).await;
     let EnqueueOutcome::Created(job) = store
         .enqueue(work.into(), JobSource::Manual, SystemClock.now())
         .await
@@ -285,7 +294,7 @@ personal_ini = "{ini}"
             );
         }
     };
-    let grown = WorkId::new(1003).unwrap();
+    let grown = linked(&store, 1003).await;
     growing(&["One"]);
     run(grown).await;
     let book = root.join("library/single/Nobody/Growing Story 1003.epub");

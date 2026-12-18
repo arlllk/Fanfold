@@ -20,7 +20,7 @@ use fanfold_domain::{
         WorkMetadata, WorkState, WorkStats, WorkVersionChanges,
     },
     source::{Source, SourceRecord},
-    work::{SeriesId, WorkId},
+    work::{Ao3WorkId, SeriesId, WorkId},
 };
 use tokio::sync::broadcast;
 
@@ -248,11 +248,35 @@ pub trait BookCatalog: Send + Sync {
     async fn titles(&self, works: &[WorkId]) -> Result<HashMap<WorkId, String>, RepoError>;
     /// Forget a work's book. Returns whether there was one.
     async fn remove(&self, work: WorkId) -> Result<bool, RepoError>;
-    /// Where the work is downloaded from; `None` when it was never changed (AO3). Kept when
-    /// the book is removed: it belongs to the work.
-    async fn source(&self, work: WorkId) -> Result<Option<SourceRecord>, RepoError>;
-    /// Replace the work's source.
-    async fn set_source(&self, work: WorkId, record: &SourceRecord) -> Result<(), RepoError>;
+}
+
+// ------------------------------------------------------------------- work links
+
+/// Which pages (sources) each work is known by, and the one it is downloaded from.
+///
+/// A source belongs to at most one work. A work is created by its first source: one first
+/// added from AO3 is numbered as AO3 numbers it ([`WorkId::numbered_after`]), any other gets
+/// the next id from [`fanfold_domain::work::FIRST_ALLOCATED`] up. Links outlive the book:
+/// they belong to the work.
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait WorkLinks: Send + Sync {
+    /// The work `source` belongs to, if any.
+    async fn work_for(&self, source: Source) -> Result<Option<WorkId>, RepoError>;
+    /// The work `source` belongs to, created and linked to it if there is none.
+    async fn work_for_or_create(&self, source: Source, now: Timestamp)
+    -> Result<WorkId, RepoError>;
+    /// Link `source` to `work` too (nothing if it already is). [`RepoError::Conflict`] if it
+    /// belongs to another work.
+    async fn link(&self, work: WorkId, source: Source, now: Timestamp) -> Result<(), RepoError>;
+    /// Every source of the work, in the order they were linked.
+    async fn sources(&self, work: WorkId) -> Result<Vec<Source>, RepoError>;
+    /// The source chosen to download the work from, if one ever was (else it is downloaded
+    /// from its first source, which needs no record: no book predates it).
+    async fn preferred(&self, work: WorkId) -> Result<Option<SourceRecord>, RepoError>;
+    /// Choose the source the work is downloaded from: one of its own
+    /// ([`RepoError::Conflict`] otherwise).
+    async fn set_preferred(&self, work: WorkId, record: &SourceRecord) -> Result<(), RepoError>;
 }
 
 // --------------------------------------------------------------------- library
@@ -305,7 +329,10 @@ pub struct LibraryRevision(pub Vec<i64>);
 /// One work of a series listing, with its title if it was ever observed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesWork {
-    pub work: WorkId,
+    /// As the listing names it.
+    pub ao3: Ao3WorkId,
+    /// The work in the library's records, when it is known there.
+    pub work: Option<WorkId>,
     pub title: Option<String>,
 }
 
@@ -555,6 +582,8 @@ pub trait Downloader: Send + Sync {
 pub struct BookExtras {
     /// What the site said during this download.
     pub metadata: WorkMetadata,
+    /// The work's number on AO3, when it has a page there.
+    pub ao3: Option<Ao3WorkId>,
     /// The work's recorded versions, oldest first (this download's included).
     pub history: Vec<WorkVersionChanges>,
     /// The series the book is grouped under when a reader takes only one: the followed
@@ -655,6 +684,8 @@ pub enum NotifyEvent {
     Downloaded {
         job: JobId,
         work: WorkId,
+        /// The page it was downloaded from.
+        url: String,
         title: String,
         updated: bool,
         /// Present when the site told us about the work during the download.
@@ -673,6 +704,8 @@ pub enum NotifyEvent {
         target: Target,
         /// The work's or series' name, when known.
         title: Option<String>,
+        /// Its page, when known.
+        url: Option<String>,
         kind: FailureKind,
         message: String,
         /// Failures that counted against the job, and how many it was allowed.

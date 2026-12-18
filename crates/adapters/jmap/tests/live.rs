@@ -145,6 +145,7 @@ async fn the_real_mailbox_produces_the_right_downloads() {
         source.clone(),
         jobs.clone(),
         jobs.clone(),
+        jobs.clone(),
         Arc::new(SystemClock),
         IngestConfig {
             allowed_senders: allowed,

@@ -74,6 +74,7 @@ fn extras() -> BookExtras {
     let mut metadata = metadata;
     metadata.tags.push(fluff);
     BookExtras {
+        ao3: Some(fanfold_domain::work::Ao3WorkId::new(metadata.work.get()).unwrap()),
         metadata,
         history: vec![first, second],
         main_series: None,

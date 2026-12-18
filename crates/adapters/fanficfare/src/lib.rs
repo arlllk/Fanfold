@@ -18,7 +18,9 @@ use std::{
 
 use async_trait::async_trait;
 use fanfold_app::ports::{DownloadError, DownloadRequest, DownloadedBook, Downloader};
-use fanfold_domain::{failure::FailureKind, metadata::SeriesMetadata, work::SeriesId};
+use fanfold_domain::{
+    failure::FailureKind, metadata::SeriesMetadata, source::Source, work::SeriesId,
+};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::{
@@ -200,11 +202,10 @@ impl FanFicFareDownloader {
         match task {
             // The template stands for AO3 (tests point it at FanFicFare's offline site);
             // a copy elsewhere is fetched from its own address.
-            Task::Download(request) if request.source.is_ao3() => Ok(self
-                .config
-                .url_template
-                .replace("{id}", &request.work.to_string())),
-            Task::Download(request) => Ok(request.source.url_for(request.work)),
+            Task::Download(request) => Ok(match request.source {
+                Source::Ao3(ao3) => self.config.url_template.replace("{id}", &ao3.to_string()),
+                other @ Source::Wattpad(_) => other.url(),
+            }),
             Task::ListSeries(series) => self.series_url(series).ok_or_else(|| {
                 self.error(
                     FailureKind::Permanent,
@@ -485,7 +486,7 @@ mod tests {
     fn request(existing: Option<PathBuf>) -> DownloadRequest {
         DownloadRequest {
             work: WorkId::new(42).unwrap(),
-            source: Source::Ao3,
+            source: Source::Ao3(fanfold_domain::work::Ao3WorkId::new(42).unwrap()),
             existing,
         }
     }
@@ -1230,6 +1231,7 @@ mod tests {
         .unwrap();
         let mut req = request(None);
         req.work = WorkId::new(1002).unwrap();
+        req.source = Source::Ao3(fanfold_domain::work::Ao3WorkId::new(1002).unwrap());
         let book = real_downloader(scratch.path(), &ini, "http://test1.com?sid={id}")
             .download(&req)
             .await

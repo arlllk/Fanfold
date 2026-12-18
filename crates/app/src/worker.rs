@@ -18,11 +18,12 @@ use fanfold_domain::{
 
 use crate::{
     error::AppError,
+    library::download_source,
     ports::{
         BookCatalog, BookExtras, BookFinisher, BookRecord, Clock, DownloadDetails, DownloadError,
         DownloadRequest, DownloadedBook, Downloader, EnqueueOutcome, Jitter, JobRepository,
         LibraryStore, LogEntry, LogLevel, MetadataStore, Notifier, NotifyEvent, SiteStatus,
-        SiteStatusSource,
+        SiteStatusSource, WorkLinks,
     },
     stats::WorkerStats,
 };
@@ -32,6 +33,8 @@ use crate::{
 pub struct Ports {
     pub jobs: Arc<dyn JobRepository>,
     pub catalog: Arc<dyn BookCatalog>,
+    /// Each work's sources: what to download it from.
+    pub links: Arc<dyn WorkLinks>,
     pub metadata: Arc<dyn MetadataStore>,
     pub downloader: Arc<dyn Downloader>,
     pub library: Arc<dyn LibraryStore>,
@@ -93,6 +96,8 @@ impl fmt::Debug for Worker {
 /// A finished download that has been published to the library.
 struct Published {
     title: String,
+    /// The page it was downloaded from.
+    url: String,
     /// The library file was replaced by a newer version of an existing book.
     updated: bool,
     /// Whether the library changed at all.
@@ -300,6 +305,7 @@ impl Worker {
             let title = record.map_or(book.title, |r| r.title);
             return Ok(Published {
                 title,
+                url: source.url(),
                 updated: false,
                 changed: false,
                 log: book.log,
@@ -354,6 +360,7 @@ impl Worker {
         });
         Ok(Published {
             title: book.title,
+            url: source.url(),
             updated,
             changed: !refresh,
             log: book.log,
@@ -381,15 +388,16 @@ impl Worker {
         work: WorkId,
         stored: Option<&BookRecord>,
     ) -> Result<(Source, bool), DownloadError> {
-        let record = self
-            .ports
-            .catalog
-            .source(work)
+        let (source, record) = download_source(self.ports.links.as_ref(), work)
             .await
-            .map_err(|e| internal(e.to_string()))?;
-        let source = record.map_or_default(|r| r.source);
+            .map_err(|e| internal(e.to_string()))?
+            .ok_or_else(|| DownloadError {
+                kind: FailureKind::Permanent,
+                message: format!("work {work} has no page to download it from"),
+                log: String::new(),
+            })?;
         if !source.is_ao3() {
-            let url = source.url_for(work);
+            let url = source.url();
             let line = format!("downloading from {}: {url}", source.name());
             self.log(job, LogLevel::Info, line).await;
         }
@@ -435,8 +443,16 @@ impl Worker {
             .await
             .ok()
             .and_then(|followed| followed.first().copied());
+        let ao3 = match self.ports.links.sources(metadata.work).await {
+            Ok(sources) => sources.into_iter().find_map(Source::ao3),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read the work's links for the book");
+                None
+            }
+        };
         let extras = BookExtras {
             metadata: metadata.clone(),
+            ao3,
             history,
             main_series,
             fetched_at: self.ports.clock.now(),
@@ -543,11 +559,17 @@ impl Worker {
             queued: 0,
             already_active: 0,
         };
-        for work in &listing.facts.works {
+        for ao3 in &listing.facts.works {
+            let work = self
+                .ports
+                .links
+                .work_for_or_create(Source::Ao3(*ao3), now)
+                .await
+                .map_err(store)?;
             match self
                 .ports
                 .jobs
-                .enqueue(Target::Work(*work), job.source, now)
+                .enqueue(Target::Work(work), job.source, now)
                 .await
                 .map_err(store)?
             {
@@ -607,6 +629,7 @@ impl Worker {
             self.announce(&NotifyEvent::Downloaded {
                 job: job.id,
                 work,
+                url: done.url,
                 title: done.title,
                 updated: done.updated,
                 details: done.details,
@@ -659,10 +682,12 @@ impl Worker {
         }
         if resolution == Resolution::GaveUp {
             let title = self.target_name(job.target).await;
+            let url = self.target_url(job.target).await;
             self.announce(&NotifyEvent::GaveUp {
                 job: job.id,
                 target: job.target,
                 title,
+                url,
                 kind: err.kind,
                 message: err.message,
                 attempts: job.attempt,
@@ -674,6 +699,18 @@ impl Worker {
             self.announce_recovery().await;
         }
         Ok(Outcome::Failed(resolution))
+    }
+
+    /// The page of what a job fetches: a series' AO3 page, a work's download source.
+    async fn target_url(&self, target: Target) -> Option<String> {
+        match target {
+            Target::Series(series) => Some(series.canonical_url()),
+            Target::Work(work) => download_source(self.ports.links.as_ref(), work)
+                .await
+                .ok()
+                .flatten()
+                .map(|(source, _)| source.url()),
+        }
     }
 
     /// Job logs are diagnostics: failing to write one must never fail the job.

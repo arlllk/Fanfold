@@ -19,14 +19,15 @@ use fanfold_app::{
     error::SearchError,
     ports::{
         BookCatalog, BookRecord, LibraryEntry, MetadataStore, SearchIndex, SearchIndexer,
-        SuggestionKind,
+        SuggestionKind, WorkLinks,
     },
     search::{Rating, SearchQuery},
 };
 use fanfold_domain::{
     Timestamp,
     metadata::{Author, FollowSource, SeriesFacts, SeriesMetadata, SeriesPart},
-    work::{SeriesId, WorkId},
+    source::Source,
+    work::{Ao3WorkId, SeriesId, WorkId},
 };
 use fanfold_testkit::{contracts::observed_work, memory::InMemoryJobs};
 
@@ -89,6 +90,11 @@ async fn library(store: &InMemoryJobs) {
         store.record_work(&w, t(100), None).await.unwrap();
     }
     for n in 1..=4 {
+        // Each book's work came from its AO3 link.
+        store
+            .work_for_or_create(Source::Ao3(Ao3WorkId::new(n).unwrap()), t(0))
+            .await
+            .unwrap();
         store
             .upsert(&BookRecord {
                 work: work(n),
@@ -111,7 +117,7 @@ async fn library(store: &InMemoryJobs) {
                     name: "The Harbor Saga".into(),
                     summary_html: String::new(),
                     complete: Some(false),
-                    works: vec![work(1), work(2), work(9)],
+                    works: [1, 2, 9].map(|n| Ao3WorkId::new(n).unwrap()).to_vec(),
                 },
                 raw: serde_json::json!({}),
             },
@@ -218,9 +224,13 @@ async fn series_show_every_part_in_order_with_the_missing_ones() {
     assert_eq!(
         saga.parts
             .iter()
-            .map(|p| (p.part, p.work.get(), p.entry.is_some()))
+            .map(|p| (p.part, p.ao3.map(Ao3WorkId::get), p.entry.is_some()))
             .collect::<Vec<_>>(),
-        [(Some(1), 1, true), (Some(2), 2, true), (Some(3), 9, false)]
+        [
+            (Some(1), Some(1), true),
+            (Some(2), Some(2), true),
+            (Some(3), Some(9), false)
+        ]
     );
     assert_eq!(saga.missing().count(), 1);
     assert_eq!((saga.in_library, saga.words), (2, 150_000));

@@ -151,14 +151,6 @@ impl Target {
             Self::Series(_) => None,
         }
     }
-
-    #[must_use]
-    pub fn canonical_url(self) -> String {
-        match self {
-            Self::Work(w) => w.canonical_url(),
-            Self::Series(s) => s.canonical_url(),
-        }
-    }
 }
 
 impl From<WorkId> for Target {
@@ -486,10 +478,6 @@ mod tests {
             assert_eq!(serde_json::from_str::<Target>(&json).unwrap(), t);
         }
         assert_eq!(series.to_string(), "series 5");
-        assert_eq!(
-            series.canonical_url(),
-            "https://archiveofourown.org/series/5"
-        );
         assert_eq!(Target::from_parts(TargetKind::Work, 0), None);
         assert_eq!("series".parse::<TargetKind>(), Ok(TargetKind::Series));
     }
