@@ -234,7 +234,7 @@ jobs:
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           # renovate: datasource=github-releases depName=anchore/syft
-          syft-version: v1.57.2
+          syft-version: v1.58.0
           image: ${{ env.IMAGE }}@${{ env.DIGEST }}
           format: spdx-json
           output-file: ${{ runner.temp }}/out/fanfold-${{ env.VERSION }}.spdx.json
@@ -245,7 +245,7 @@ jobs:
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           # renovate: datasource=github-releases depName=anchore/syft
-          syft-version: v1.57.2
+          syft-version: v1.58.0
           image: ${{ env.IMAGE }}@${{ env.DIGEST }}
           format: cyclonedx-json
           output-file: ${{ runner.temp }}/out/fanfold-${{ env.VERSION }}.cdx.json
@@ -266,7 +266,7 @@ jobs:
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           # renovate: datasource=github-releases depName=anchore/grype
-          grype-version: v0.122.1
+          grype-version: v0.124.0
           sbom: ${{ runner.temp }}/out/fanfold-${{ env.VERSION }}.spdx.json
           vex: ${{ runner.temp }}/out/fanfold-${{ env.VERSION }}.openvex.json
           fail-build: false
