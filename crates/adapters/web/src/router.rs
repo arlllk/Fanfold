@@ -42,7 +42,7 @@ use fanfold_domain::{
     site::SITES,
     work::{SeriesId, WorkId},
 };
-use maud::Markup;
+use maud::Html;
 use tokio_stream::{
     StreamExt as _,
     wrappers::{BroadcastStream, WatchStream},
@@ -115,8 +115,8 @@ fn wants_html(headers: &HeaderMap) -> bool {
         .is_some_and(|accept| accept.contains("text/html"))
 }
 
-fn html_response(status: StatusCode, markup: &Markup) -> Response {
-    let mut response = (status, markup.0.clone()).into_response();
+fn html_response(status: StatusCode, markup: &Html) -> Response {
+    let mut response = (status, markup.clone().into_string()).into_response();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
