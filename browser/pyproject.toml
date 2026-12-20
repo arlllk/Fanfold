@@ -1,22 +1,22 @@
-# fanfold-browser: Camoufox (an anti-detect Firefox driven through Playwright), pinned. Not a
-# package (fanfold_browser.py is one file run as a script); uv.lock pins everything under it,
-# with hashes. Renovate keeps both current.
+# fanfold-browser: Camoucat (formerly Camoufox; an anti-detect Firefox driven through Playwright),
+# pinned. Not a package (fanfold_browser.py is one file run as a script); uv.lock pins everything
+# under it, with hashes. Renovate keeps both current.
 #
 #   uv sync --project browser --locked     # what `just browser-venv`, CI and the image do
 #   uv lock --project browser              # after editing this file
 #
-# Python 3.14: Camoufox's fingerprint generator (fpgen 1.3.0) fails to decode its model on 3.15
+# Python 3.14: Camoucat's fingerprint generator (fpgen 1.3.0) fails to decode its model on 3.15
 # ("Incomplete Base85 group": 3.15's base64.b85decode rejects a trailing partial group that
-# 3.14 ignored). CI's launch test (browser-image.yml, `--self-test` in the built image) is
+# 3.14 ignored); camoucore itself declares <3.15 too. CI's launch test (browser-image.yml, `--self-test` in the built image) is
 # what decides: a Python update that breaks the launch fails it. Keep in step with
 # browser/Dockerfile.
 [project]
 name = "fanfold-browser"
 version = "0"
-description = "One Camoufox browser that makes every request Fanfold sends to AO3"
+description = "One Camoucat browser that makes every request Fanfold sends to AO3"
 requires-python = ">=3.14,<3.15"
 dependencies = [
-  "camoufox[geoip]==0.5.9",
+  "camoucat[geoip]==0.5.12",
 ]
 
 [tool.uv]

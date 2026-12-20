@@ -34,7 +34,7 @@ timeout = "10m"
 # so credentials never touch disk.
 personal_ini = "/run/fanfold/personal.ini"
 
-# Recommended: send every request, logins included, through fanfold-browser (one Camoufox
+# Recommended: send every request, logins included, through fanfold-browser (one Camoucat
 # browser that keeps the only cookies and paces the requests; see the README). Without it,
 # FanFicFare fetches over plain HTTP.
 # [downloader.browser]

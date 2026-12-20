@@ -1,4 +1,4 @@
-"""fanfold-browser: one Camoufox browser that makes every request Fanfold sends to AO3.
+"""fanfold-browser: one Camoucat browser that makes every request Fanfold sends to AO3.
 
 Cloudflare checks that a request comes from the client its clearance was issued to (TLS
 fingerprint included), so cookies earned by a browser cannot be replayed from another HTTP
@@ -74,7 +74,7 @@ class Settings:
     # Timezone, locale and WebRTC address follow the address the browser leaves from. Off only
     # for --self-test: it is the one launch option that looks something up on the network.
     geoip: bool = True
-    # Directories to create before launching (the image points one of Camoufox's into /tmp).
+    # Directories to create before launching (the image points one of Camoucat's into /tmp).
     runtime_dirs: tuple[str, ...] = ()
 
     @classmethod
@@ -268,19 +268,20 @@ def origin(url: str) -> str:
 
 
 def freeze_geoip(geolocation: object) -> None:
-    """Keep Camoufox on the GeoIP database baked into the image.
+    """Keep Camoucat on the GeoIP database baked into the image.
 
-    Camoufox re-downloads it at launch once the data was built over 8 days ago (checked at
+    Camoucat re-downloads it at launch once the data was built over 8 days ago (checked at
     most daily, by the file's mtime). The image fetches it at build time and its cache is
     read-only, so that refresh fails ("Read-only file system") and every launch with it:
     upstream can serve a build that is already 8 days old, which broke the service a day after
-    the image was built. Fresh data comes with the next image (released at least weekly). A
+    the image was built. (Camoucat now catches a failed refresh, but then touches the
+    database's mtime, which fails the same way on the read-only cache.) Fresh data comes with the next image (released at least weekly). A
     database that is missing altogether is still downloaded, and fails loudly.
     """
     setattr(geolocation, "needs_update", lambda config=None: False)
 
 
-class CamoufoxDriver:
+class CamoucatDriver:
     """The browser: launched on first use, kept for the life of the service (a fresh launch
     is a fresh fingerprint), relaunched if it dies. Only ever used from one thread."""
 
@@ -292,8 +293,8 @@ class CamoufoxDriver:
         self._page = None
 
     def _launch(self) -> None:
-        from camoufox import geolocation
-        from camoufox.sync_api import Camoufox
+        from camoucat.sync_api import Camoucat
+        from camoucore import geolocation
 
         freeze_geoip(geolocation)
 
@@ -304,13 +305,16 @@ class CamoufoxDriver:
             "os": self.settings.browser_os,
             "geoip": self.settings.geoip,
             "humanize": True,
+            # Off: no anti-bot success counts sent to Camoucat's servers (the image also sets
+            # CAMOUCAT_TELEMETRY=0 and DO_NOT_TRACK=1).
+            "telemetry": False,
         }
         if self.settings.proxy:
             options["proxy"] = {"server": self.settings.proxy}
         for directory in (self.settings.profile_dir, *self.settings.runtime_dirs):
             os.makedirs(directory, exist_ok=True)
-        log.info("launching Camoufox (profile %s, proxy %s)", self.settings.profile_dir, self.settings.proxy or "none")
-        manager = Camoufox(**options)
+        log.info("launching Camoucat (profile %s, proxy %s)", self.settings.profile_dir, self.settings.proxy or "none")
+        manager = Camoucat(**options)
         context = manager.__enter__()
         self._manager, self._context = manager, context
         self._page = context.pages[0] if context.pages else context.new_page()
@@ -539,11 +543,11 @@ def self_test(settings: Settings) -> None:
     """`--self-test`: launch the browser exactly as the service does (fingerprint generation,
     fonts, persistent profile, on this Python), open about:blank, and close it. Never touches
     the network: geoip is off and the profile is a throwaway one under /tmp. CI runs it in the
-    built image (browser-image.yml, with no network), so a Python or Camoufox update that breaks
+    built image (browser-image.yml, with no network), so a Python or Camoucat update that breaks
     the launch fails there instead of at the first fetch in production."""
     with tempfile.TemporaryDirectory(prefix="self-test-") as profile:
         settings = dataclasses.replace(settings, profile_dir=profile, proxy=None, geoip=False)
-        driver = CamoufoxDriver(settings, Pacer(0))
+        driver = CamoucatDriver(settings, Pacer(0))
         try:
             page = driver.page()
             page.goto("about:blank")
@@ -560,7 +564,7 @@ def main() -> None:
         self_test(settings)
         return
     pacer = Pacer(settings.min_interval_s)
-    service = Service(settings, CamoufoxDriver(settings, pacer), Cooldown(settings.cooldown_base_s, settings.cooldown_cap_s))
+    service = Service(settings, CamoucatDriver(settings, pacer), Cooldown(settings.cooldown_base_s, settings.cooldown_cap_s))
     threading.Thread(target=service.loop, name="browser", daemon=True).start()
     server = http.server.ThreadingHTTPServer((settings.listen_host, settings.listen_port), make_handler(service))
     log.info("listening on %s:%d, hosts %s", settings.listen_host, settings.listen_port, ", ".join(settings.allowed_hosts))

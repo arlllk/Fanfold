@@ -37,15 +37,15 @@ lint-python:
 
 # The real Python worker: its own unit tests, then through FanFicFare against its offline
 # test site and a fake fanfold-browser (no network).
-# fanfold-browser's queue, pacing and cool-down, with a fake browser (no Camoufox needed).
+# fanfold-browser's queue, pacing and cool-down, with a fake browser (no Camoucat needed).
 test-browser:
     python3 -I -B -m unittest discover -s browser
 
-# The fanfold-browser image (Camoufox inside; large).
+# The fanfold-browser image (Camoucat inside; large).
 browser-image:
     docker build -f browser/Dockerfile -t fanfold-browser .
 
-# Launch Camoufox in that image as the service does, with no network (what CI's launch test runs).
+# Launch Camoucat in that image as the service does, with no network (what CI's launch test runs).
 browser-self-test: browser-image
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
       --tmpfs /tmp:rw,nosuid,nodev,uid=10001,gid=10001 fanfold-browser --self-test

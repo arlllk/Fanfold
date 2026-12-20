@@ -308,7 +308,7 @@ as a bot. So the reliable way is to make every request from one real browser.
 ### fanfold-browser (recommended)
 
 fanfold-browser is a small service, shipped as its own image (`ghcr.io/arlllk/fanfold-browser`,
-released with the same versions as Fanfold), that runs one [Camoufox](https://camoufox.com)
+released with the same versions as Fanfold), that runs one [Camoucat](https://camoubrowser.com) (formerly Camoufox)
 browser and makes every request Fanfold sends to AO3: pages, the login token and the login
 form itself. The browser keeps all the cookies (Cloudflare's clearance, AO3's session and
 login) in its profile; Fanfold and FanFicFare keep none.
