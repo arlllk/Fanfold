@@ -13,7 +13,7 @@ use fanfold_domain::{
     job::{Job, JobId, JobSource, JobState, Target},
     site::{SITES, SiteRef},
 };
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 
 use crate::{
     assets,
@@ -189,7 +189,7 @@ const fn tone(status_class: &str) -> &'static str {
     }
 }
 
-fn pill(site: &SitesHealth, now: Timestamp) -> Markup {
+fn pill(site: &SitesHealth, now: Timestamp) -> Html {
     let (class, text) = site_summary(site, now);
     let tone = match class {
         "ok" => "tone-ok",
@@ -200,7 +200,7 @@ fn pill(site: &SitesHealth, now: Timestamp) -> Markup {
 }
 
 /// The row above the page content: the site status, and on the dashboard the add form.
-fn bar(site: &SitesHealth, now: Timestamp, extra: Option<Markup>) -> Markup {
+fn bar(site: &SitesHealth, now: Timestamp, extra: Option<Html>) -> Html {
     html! {
         div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between" {
             div { (pill(site, now)) }
@@ -209,7 +209,7 @@ fn bar(site: &SitesHealth, now: Timestamp, extra: Option<Markup>) -> Markup {
     }
 }
 
-fn notice_view(notice: Notice) -> Markup {
+fn notice_view(notice: Notice) -> Html {
     let changed_to;
     let (tone, text, job) = match notice {
         Notice::Added(id) => ("tone-ok", "Added to the queue.", Some(id)),
@@ -269,7 +269,7 @@ fn notice_view(notice: Notice) -> Markup {
     }
 }
 
-fn nav_link(label: &str, href: &str, here: bool) -> Markup {
+fn nav_link(label: &str, href: &str, here: bool) -> Html {
     html! {
         a href=(href)
           class="rounded-md px-2.5 py-1.5 text-sm font-medium text-muted no-underline hover:bg-bar hover:text-ink hover:no-underline aria-[current=page]:bg-bar aria-[current=page]:text-ink"
@@ -301,11 +301,11 @@ pub struct Screen<'a> {
     pub site: SitesHealth,
     pub now: Timestamp,
     /// Above the live region (never disturbed by a refresh).
-    pub above: Markup,
+    pub above: Html,
     /// The live region's content.
-    pub content: Markup,
+    pub content: Html,
     /// Other parts of the page a live update replaces too: (target selector, content).
-    pub partials: Vec<(&'static str, Markup)>,
+    pub partials: Vec<(&'static str, Html)>,
 }
 
 /// The live region: re-fetched (and morphed in place, so focus, scroll positions and
@@ -315,7 +315,7 @@ pub struct Screen<'a> {
 /// any request already in flight on it: a search (which syncs on `#live` with `replace`)
 /// would otherwise be cancelled and the old results morphed back under the new query. A
 /// dropped refresh is caught up by the next event or the timer.
-fn live_region(screen: &Screen<'_>) -> Markup {
+fn live_region(screen: &Screen<'_>) -> Html {
     if screen.url.is_empty() {
         return html! { div id="live" class="flex flex-col gap-6" { (screen.content) } };
     }
@@ -330,7 +330,7 @@ fn live_region(screen: &Screen<'_>) -> Markup {
 
 /// What a live update returns: the live region, and the parts it replaces elsewhere.
 #[must_use]
-pub fn fragment(screen: &Screen<'_>) -> Markup {
+pub fn fragment(screen: &Screen<'_>) -> Html {
     html! {
         (live_region(screen))
         hx-partial hx-target="#site" hx-swap="outerHTML" { (pill(&screen.site, screen.now)) }
@@ -347,7 +347,7 @@ const HTMX_CONFIG: &str = r#"{"includeIndicatorCSS":false,"extensions":"sse, alp
 
 /// A complete page.
 #[must_use]
-pub fn full_page(screen: &Screen<'_>, notice: Option<Notice>) -> Markup {
+pub fn full_page(screen: &Screen<'_>, notice: Option<Notice>) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" data-live="off" {
@@ -403,17 +403,17 @@ pub fn full_page(screen: &Screen<'_>, notice: Option<Notice>) -> Markup {
 
 // -------------------------------------------------------------------- job cards
 
-fn when(now: Timestamp, ts: Timestamp) -> Markup {
+fn when(now: Timestamp, ts: Timestamp) -> Html {
     html! { time datetime=(iso(ts)) title=(iso(ts)) { (relative(now, ts)) } }
 }
 
-fn status_chip(job: &Job) -> Markup {
+fn status_chip(job: &Job) -> Html {
     let status = status_of(job);
     html! { span class=(format!("chip chip-dot {}", tone(status.class))) { (status.label) } }
 }
 
 /// One tappable card. The whole card is the link; its left edge carries the status colour.
-fn card(row: &JobRow, now: Timestamp) -> Markup {
+fn card(row: &JobRow, now: Timestamp) -> Html {
     let status = status_of(&row.job);
     let job = &row.job;
     html! {
@@ -440,11 +440,11 @@ fn card(row: &JobRow, now: Timestamp) -> Markup {
     }
 }
 
-fn card_list(rows: &[JobRow], now: Timestamp) -> Markup {
+fn card_list(rows: &[JobRow], now: Timestamp) -> Html {
     html! { ul class="jobs flex flex-col gap-2" { @for row in rows { li { (card(row, now)) } } } }
 }
 
-fn section_head(label: &str, count: Option<usize>, extra: Option<Markup>) -> Markup {
+fn section_head(label: &str, count: Option<usize>, extra: Option<Html>) -> Html {
     html! {
         div class="mb-3 flex items-baseline justify-between gap-3" {
             h2 class="eyebrow" { (label) @if let Some(n) = count.filter(|n| *n > 0) { span class="count" { (n) } } }
@@ -456,7 +456,7 @@ fn section_head(label: &str, count: Option<usize>, extra: Option<Markup>) -> Mar
 // -------------------------------------------------------------------- dashboard
 
 #[must_use]
-pub fn dashboard_content(m: &DashboardModel) -> Markup {
+pub fn dashboard_content(m: &DashboardModel) -> Html {
     html! {
         section aria-labelledby="results-h" {
             div class="mb-3 flex items-baseline justify-between gap-3" {
@@ -518,7 +518,7 @@ pub fn dashboard_content(m: &DashboardModel) -> Markup {
 /// The add-a-link form. It lives outside the live region so typing is never
 /// interrupted by a refresh.
 #[must_use]
-pub fn add_form() -> Markup {
+pub fn add_form() -> Html {
     html! {
         section class="add w-full sm:max-w-xl" {
             form method="post" action="/jobs" class="flex flex-col gap-1.5" {
@@ -587,7 +587,7 @@ const HISTORY_GRID: &str =
     "md:grid md:grid-cols-[1.75rem_7rem_minmax(0,1fr)_7rem_4rem_7rem] md:items-center md:gap-3";
 
 /// One history row: a stacked card on a phone, table columns on a wide screen.
-fn history_row(row: &JobRow, now: Timestamp) -> Markup {
+fn history_row(row: &JobRow, now: Timestamp) -> Html {
     let status = status_of(&row.job);
     let job = &row.job;
     let next_try = job.state == JobState::Queued && job.last_error.is_some();
@@ -611,7 +611,7 @@ fn history_row(row: &JobRow, now: Timestamp) -> Markup {
 }
 
 #[must_use]
-pub fn history_content(m: &HistoryModel) -> Markup {
+pub fn history_content(m: &HistoryModel) -> Html {
     let any_retryable = m.rows.iter().any(|r| is_retryable(&r.job));
     let count_for = |f: JobFilter| match f {
         JobFilter::Active => Some(m.counts.queued + m.counts.running + m.counts.retrying),
@@ -677,7 +677,7 @@ pub fn history_content(m: &HistoryModel) -> Markup {
 }
 
 /// Previous and next links.
-fn pager(page: u32, has_next: bool, href: impl Fn(u32) -> String) -> Markup {
+fn pager(page: u32, has_next: bool, href: impl Fn(u32) -> String) -> Html {
     html! {
         @if page > 1 || has_next {
             nav class="pager mt-4 flex items-center justify-between gap-3" aria-label="Pages" {
@@ -741,12 +741,12 @@ pub fn runs(logs: &[LogEntry]) -> Vec<&[LogEntry]> {
         .collect()
 }
 
-fn fact(label: &str, value: &Markup) -> Markup {
+fn fact(label: &str, value: &Html) -> Html {
     html! { div class="flex justify-between gap-4 py-1.5" { dt class="text-muted" { (label) } dd class="text-right" { (value) } } }
 }
 
 #[must_use]
-pub fn job_content(m: &JobModel) -> Markup {
+pub fn job_content(m: &JobModel) -> Html {
     let job = &m.row.job;
     let status = status_of(job);
     let log_runs = runs(&m.logs);
@@ -851,7 +851,7 @@ pub fn job_content(m: &JobModel) -> Markup {
 
 /// "Delete…": a book that is in the library, or a series. Folded away, so a single slip of
 /// the finger cannot delete anything.
-fn delete_controls(m: &JobModel) -> Markup {
+fn delete_controls(m: &JobModel) -> Html {
     let job = &m.row.job;
     let (action, button, explain) = match job.target {
         Target::Work(work) if m.book.is_some() => (
@@ -875,7 +875,7 @@ fn delete_controls(m: &JobModel) -> Markup {
 }
 
 /// A folded-away destructive action.
-fn danger_zone(action: &str, button: &str, explain: &str, hidden: &Markup) -> Markup {
+fn danger_zone(action: &str, button: &str, explain: &str, hidden: &Html) -> Html {
     html! {
         details class="danger group rounded-lg border border-rule px-4 py-2 text-sm open:border-err/40" {
             summary class="cursor-pointer text-muted select-none group-open:text-err" { "Delete…" }
@@ -908,7 +908,7 @@ pub fn job_screen<'a>(m: &JobModel, name: &'a str, url: &'a str) -> Screen<'a> {
 // ----------------------------------------------------------------------- errors
 
 #[must_use]
-pub fn error_page(problem: &ProblemDetails) -> Markup {
+pub fn error_page(problem: &ProblemDetails) -> Html {
     let content = html! {
         div class="mx-auto flex max-w-md flex-col items-start gap-3 py-10" {
             p class="eyebrow" { "Error " (problem.status) }

@@ -18,7 +18,7 @@ use fanfold_domain::{
     source::Source,
     work::{SeriesId, WorkId},
 };
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::{Nav, Screen, bar, danger_zone, pager, when};
 use crate::format::{day, grouped, hue, rating_badge, short, summary_paragraphs};
@@ -148,7 +148,7 @@ pub fn library_href(tab: Tab, query: &SearchQuery, sort: Option<LibrarySort>, pa
 
 /// A link that changes the search: a plain link without scripts; with them, the search box
 /// takes the new query (and searches) instead of the page reloading.
-fn query_link(tab: Tab, query: &SearchQuery, class: &str, current: bool, body: &Markup) -> Markup {
+fn query_link(tab: Tab, query: &SearchQuery, class: &str, current: bool, body: &Html) -> Html {
     let text = query_text(query);
     html! {
         a class=(class) href=(library_href(tab, query, None, 1)) data-q=(text)
@@ -185,7 +185,7 @@ const SORT_LABELS: [(LibrarySort, &str); 5] = [
 
 /// Above the live region: the heading and the search box, so a refresh never touches what
 /// is being typed.
-fn library_above(f: &LibraryFrame, sort: Option<LibrarySort>) -> Markup {
+fn library_above(f: &LibraryFrame, sort: Option<LibrarySort>) -> Html {
     let path = f.tab.path();
     html! {
         (bar(&f.site, f.now, None))
@@ -251,7 +251,7 @@ const fn kind_label(kind: SuggestionKind) -> &'static str {
 /// The suggestions for the word being typed: picking one writes it into the search exactly
 /// (or, for a book, opens it).
 #[must_use]
-pub fn suggestion_items(f: &LibraryFrame) -> Markup {
+pub fn suggestion_items(f: &LibraryFrame) -> Html {
     html! {
         @for (i, s) in f.suggestions.iter().enumerate() {
             @let id = format!("sug-{i}");
@@ -270,7 +270,7 @@ pub fn suggestion_items(f: &LibraryFrame) -> Markup {
     }
 }
 
-fn tabs(f: &LibraryFrame, count: u64) -> Markup {
+fn tabs(f: &LibraryFrame, count: u64) -> Html {
     html! {
         nav class="tabs -mb-px flex gap-1 overflow-x-auto border-b border-rule" aria-label="Library views" {
             @for tab in Tab::ALL {
@@ -331,7 +331,7 @@ fn range_label(r: WordRange) -> String {
 }
 
 /// What a token means, in words.
-fn token_label(t: &Token) -> Markup {
+fn token_label(t: &Token) -> Html {
     let field_prefix = |field: TextField| {
         html! { @if field != TextField::Any { span class="text-muted" { (field_name(field)) ": " } } }
     };
@@ -356,7 +356,7 @@ fn token_label(t: &Token) -> Markup {
 }
 
 /// The search, token by token, each one removable.
-fn chips(f: &LibraryFrame) -> Markup {
+fn chips(f: &LibraryFrame) -> Html {
     html! {
         @if !f.query.is_empty() {
             div class="chips flex flex-wrap items-center gap-1.5" aria-label="Search filters" {
@@ -467,7 +467,7 @@ fn option_row(
     on: bool,
     label: &str,
     count: Option<u32>,
-) -> Markup {
+) -> Html {
     query_link(
         f.tab,
         next,
@@ -482,7 +482,7 @@ fn option_row(
     )
 }
 
-fn filter_group(title: &str, body: &Markup) -> Markup {
+fn filter_group(title: &str, body: &Html) -> Html {
     html! {
         section class="flex flex-col gap-1" {
             h2 class="eyebrow mb-1" { (title) }
@@ -491,7 +491,7 @@ fn filter_group(title: &str, body: &Markup) -> Markup {
     }
 }
 
-fn filters(f: &LibraryFrame, facets: &Facets) -> Markup {
+fn filters(f: &LibraryFrame, facets: &Facets) -> Html {
     let q = &f.query;
     let status = status_of_query(q);
     let ratings = ratings_of(q);
@@ -605,7 +605,7 @@ fn fandoms(entry: &LibraryEntry) -> String {
 }
 
 /// The CSS-drawn cover. Decorative: the same text is beside it.
-fn cover(entry: &LibraryEntry, big: bool) -> Markup {
+fn cover(entry: &LibraryEntry, big: bool) -> Html {
     let class = format!(
         "cover hue-{}{}",
         cover_hue(entry),
@@ -619,7 +619,7 @@ fn cover(entry: &LibraryEntry, big: bool) -> Markup {
     }
 }
 
-fn rating(entry: &LibraryEntry) -> Markup {
+fn rating(entry: &LibraryEntry) -> Html {
     let Some(f) = &entry.facts else {
         return html! {};
     };
@@ -632,7 +632,7 @@ fn rating(entry: &LibraryEntry) -> Markup {
     }
 }
 
-fn progress(entry: &LibraryEntry) -> Markup {
+fn progress(entry: &LibraryEntry) -> Html {
     let Some(f) = &entry.facts else {
         return html! { span class="chip tone-muted" { "Not checked yet" } };
     };
@@ -649,7 +649,7 @@ fn progress(entry: &LibraryEntry) -> Markup {
     }
 }
 
-fn shelf_item(entry: &LibraryEntry) -> Markup {
+fn shelf_item(entry: &LibraryEntry) -> Html {
     let fandom_line = fandoms(entry);
     html! {
         li {
@@ -690,7 +690,7 @@ fn shelf_item(entry: &LibraryEntry) -> Markup {
 const BOOK_GRID: &str = "books grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-x-4 gap-y-7 sm:grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))]";
 
 /// When the search is one exact author or fandom: who or what the list is of.
-fn subject(f: &LibraryFrame) -> Markup {
+fn subject(f: &LibraryFrame) -> Html {
     let [token] = f.query.tokens.as_slice() else {
         return html! {};
     };
@@ -713,7 +713,7 @@ fn subject(f: &LibraryFrame) -> Markup {
     }
 }
 
-fn empty_result(f: &LibraryFrame) -> Markup {
+fn empty_result(f: &LibraryFrame) -> Html {
     html! {
         @if f.totals.books == 0 {
             p class="empty" { "Your library is empty. Paste an AO3 link on the " a href="/" { "dashboard" } " and the book appears here once it is downloaded." }
@@ -725,7 +725,7 @@ fn empty_result(f: &LibraryFrame) -> Markup {
 
 /// The Books tab as a live update.
 #[must_use]
-pub fn books_content(m: &BooksModel) -> Markup {
+pub fn books_content(m: &BooksModel) -> Html {
     let f = &m.frame;
     html! {
         (tabs(f, m.result.matching))
@@ -758,7 +758,7 @@ pub fn books_screen<'a>(m: &BooksModel, url: &'a str) -> Screen<'a> {
 fn library_screen<'a>(
     f: &LibraryFrame,
     url: &'a str,
-    content: Markup,
+    content: Html,
     sort: Option<LibrarySort>,
 ) -> Screen<'a> {
     Screen {
@@ -777,7 +777,7 @@ fn library_screen<'a>(
 // -------------------------------------------------------------------------- the series
 
 /// A small cover for a part of a series; a dashed outline when it is not in the library.
-fn part_cover(p: &fanfold_app::browse::SeriesPartView) -> Markup {
+fn part_cover(p: &fanfold_app::browse::SeriesPartView) -> Html {
     let label = p.part.map(|n| format!("Part {n}"));
     html! {
         li class="flex w-24 shrink-0 flex-col gap-1.5 sm:w-28" {
@@ -797,7 +797,7 @@ fn part_cover(p: &fanfold_app::browse::SeriesPartView) -> Markup {
     }
 }
 
-fn series_stats(s: &SeriesView) -> Markup {
+fn series_stats(s: &SeriesView) -> Html {
     let total = s.parts.len();
     html! {
         @if s.listed {
@@ -817,7 +817,7 @@ fn series_stats(s: &SeriesView) -> Markup {
 }
 
 #[must_use]
-pub fn series_list_content(m: &SeriesListModel) -> Markup {
+pub fn series_list_content(m: &SeriesListModel) -> Html {
     let f = &m.frame;
     html! {
         (tabs(f, m.series.len() as u64))
@@ -854,7 +854,7 @@ pub fn series_list_screen<'a>(m: &SeriesListModel, url: &'a str) -> Screen<'a> {
 // ------------------------------------------------------------------ authors and fandoms
 
 #[must_use]
-pub fn groups_content(m: &GroupsModel) -> Markup {
+pub fn groups_content(m: &GroupsModel) -> Html {
     let f = &m.frame;
     let field = m.kind.field();
     let noun = match m.kind {
@@ -907,7 +907,7 @@ pub struct SeriesModel {
     pub series: SeriesView,
 }
 
-fn download_form(url: &str, label: &str, primary: bool) -> Markup {
+fn download_form(url: &str, label: &str, primary: bool) -> Html {
     html! {
         form method="post" action="/jobs" {
             input type="hidden" name="url" value=(url);
@@ -917,7 +917,7 @@ fn download_form(url: &str, label: &str, primary: bool) -> Markup {
 }
 
 #[must_use]
-pub fn series_content(m: &SeriesModel) -> Markup {
+pub fn series_content(m: &SeriesModel) -> Html {
     let s = &m.series;
     let id: SeriesId = s.id;
     let missing = s.missing().count();
@@ -1041,7 +1041,7 @@ const TAG_SECTIONS: [(TagKind, &str, TextField); 6] = [
     (TagKind::Freeform, "Tags", TextField::Tag),
 ];
 
-fn stat(label: &str, value: Option<String>) -> Markup {
+fn stat(label: &str, value: Option<String>) -> Html {
     html! {
         @if let Some(value) = value {
             div class="flex flex-col" { dt class="eyebrow" { (label) } dd class="tabular-nums" { (value) } }
@@ -1050,11 +1050,7 @@ fn stat(label: &str, value: Option<String>) -> Markup {
 }
 
 /// Cover, title, byline, badges and the actions.
-fn work_head(
-    entry: &LibraryEntry,
-    source: Option<&Source>,
-    moon_reader: MoonReaderButton,
-) -> Markup {
+fn work_head(entry: &LibraryEntry, source: Option<&Source>, moon_reader: MoonReaderButton) -> Html {
     let work = entry.book.work;
     html! {
         header class="work-head flex flex-col gap-5 sm:flex-row sm:items-start" {
@@ -1115,7 +1111,7 @@ fn moon_reader_href(library_path: &str) -> String {
 }
 
 /// Every current tag, by kind, each a link to the books that have it; and the chapters.
-fn work_tags(state: &WorkState) -> Markup {
+fn work_tags(state: &WorkState) -> Html {
     html! {
         @for (kind, heading, field) in TAG_SECTIONS {
             @let names: Vec<&str> = state.tags.iter().filter(|t| t.kind == kind).map(|t| t.name.as_str()).collect();
@@ -1147,7 +1143,7 @@ fn work_tags(state: &WorkState) -> Markup {
 }
 
 #[must_use]
-pub fn book_content(m: &BookModel) -> Markup {
+pub fn book_content(m: &BookModel) -> Html {
     let entry = &m.entry;
     let work = entry.book.work;
     let facts = entry.facts.as_ref();
@@ -1220,7 +1216,7 @@ pub fn book_content(m: &BookModel) -> Markup {
 
 /// The work's pages on every site, the one it downloads from, and the form that adds
 /// another (a copy of a work deleted from AO3, say) to download from.
-fn links_section(work: WorkId, source: Option<&Source>, links: &[Source]) -> Markup {
+fn links_section(work: WorkId, source: Option<&Source>, links: &[Source]) -> Html {
     let sites = SiteSet::all().names_or();
     html! {
         section class="links flex flex-col gap-2 text-sm" {
