@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
-# fanfold-browser: one Camoufox browser that makes every request Fanfold sends to AO3 (see
+# fanfold-browser: one Camoucat browser that makes every request Fanfold sends to AO3 (see
 # fanfold_browser.py). Built from the repository root:
 #
 #   docker build -f browser/Dockerfile -t fanfold-browser .
@@ -11,7 +11,7 @@
 # Unlike the main image this one has a shell and a few Debian packages: Firefox needs GTK, X11
 # and ALSA libraries that no distroless Python image carries. Everything else holds: every
 # version is pinned (base image by digest, Python packages by hash in browser/uv.lock, the
-# Camoufox browser by its package version), Renovate keeps them current, and it runs as a
+# Camoucat browser by its package version), Renovate keeps them current, and it runs as a
 # non-root user with no capabilities on a read-only root filesystem. It writes only to /data
 # (the browser profile: cookies, AO3's login; keep it on a volume so a restart keeps them) and
 # /tmp. The apt packages are not pinned, so the image is not reproducible byte for byte.
@@ -39,19 +39,19 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     UV_NO_CACHE=1 \
-    # Camoufox keeps its browser and GeoIP database under the cache directory: in the image,
+    # Camoucat keeps its browser and GeoIP database under the cache directory: in the image,
     # read-only, so nothing is downloaded at run time.
     XDG_CACHE_HOME=/opt/cache
 # The browser presents as Linux (fanfold_browser.py: BROWSER_OS), so only the font groups Linux
 # reads (those named with an L, see fonts/groups.json) are kept: 0.9 of the bundle's 2.1 GB.
-# Camoufox writes a generated font config under its cache directory at every launch; that one
+# Camoucat writes a generated font config under its cache directory at every launch; that one
 # directory points into /tmp (the service creates it), the rest stays read-only.
 RUN uv sync --project /deps --locked --no-build --no-dev --python /usr/local/bin/python3 \
- && /opt/venv/bin/python -m camoufox fetch \
+ && /opt/venv/bin/python -m camoucat fetch \
  && /opt/venv/bin/python -I -c "import pathlib, shutil; \
-[shutil.rmtree(d) for d in pathlib.Path('/opt/cache/camoufox/browsers').glob('*/*/fonts/*') \
+[shutil.rmtree(d) for d in pathlib.Path('/opt/cache/camoucat/browsers').glob('*/*/fonts/*') \
  if d.is_dir() and 'L' not in d.name]" \
- && ln -s /tmp/camoufox-fontconfig /opt/cache/camoufox/fontconfig \
+ && ln -s /tmp/camoucat-fontconfig /opt/cache/camoucat/fontconfig \
  && rm /usr/local/bin/uv \
  && chmod -R a+rX /opt/cache \
  && install -d -o "${APP_UID}" -g "${APP_GID}" -m 0770 /data
@@ -60,11 +60,15 @@ COPY browser/fanfold_browser.py /app/fanfold_browser.py
 COPY LICENSE-0BSD LICENSE-MIT LICENSE-APACHE /usr/share/doc/fanfold-browser/
 
 LABEL org.opencontainers.image.licenses="0BSD OR MIT OR Apache-2.0" \
-      org.opencontainers.image.description="One Camoufox browser that makes every request Fanfold sends to AO3"
+      org.opencontainers.image.description="One Camoucat browser that makes every request Fanfold sends to AO3"
 
 ENV HOME=/tmp \
     PROFILE_DIR=/data/profile \
-    RUNTIME_DIRS=/tmp/camoufox-fontconfig \
+    RUNTIME_DIRS=/tmp/camoucat-fontconfig \
+    # No anti-bot success counts sent to Camoucat's servers (fanfold_browser.py also passes
+    # telemetry=False).
+    CAMOUCAT_TELEMETRY=0 \
+    DO_NOT_TRACK=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 USER ${APP_UID}:${APP_GID}

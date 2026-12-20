@@ -115,8 +115,8 @@ jobs:
       # The browser itself, launched exactly as the service launches it (fingerprint generation,
       # fonts, persistent profile) on the image's own Python, with no network at all. /health
       # above never starts it, and the unit tests use a fake one, so this is the step that
-      # decides whether a Python or Camoufox update works: Python 3.15, for one, breaks
-      # Camoufox's fingerprint generator ("Incomplete Base85 group").
+      # decides whether a Python or Camoucat update works: Python 3.15, for one, breaks
+      # Camoucat's fingerprint generator ("Incomplete Base85 group").
       - name: Launch test
         run: |
           timeout 180 docker run --rm --network none --read-only --cap-drop ALL \

@@ -1,6 +1,6 @@
 """Unit tests for fanfold_browser's pure parts and its queue, with a fake browser.
 
-Run: python -I -B -m unittest discover -s browser   (no Camoufox needed)
+Run: python -I -B -m unittest discover -s browser   (no Camoucat needed)
 """
 
 from __future__ import annotations

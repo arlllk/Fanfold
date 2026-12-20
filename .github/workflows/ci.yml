@@ -148,7 +148,7 @@ jobs:
           "$FFD_PYTHON" -I -B -m unittest discover -s scripts
           cargo test --locked -p fanfold-adapter-fanficfare -- --ignored
 
-      # fanfold-browser's queue, pacing and cool-down, with a fake browser (no Camoufox, no
+      # fanfold-browser's queue, pacing and cool-down, with a fake browser (no Camoucat, no
       # network); and its lock must match its pyproject.toml.
       - name: Browser service
         run: |
