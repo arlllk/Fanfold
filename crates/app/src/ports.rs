@@ -21,12 +21,13 @@ use fanfold_domain::{
     },
     site::{SiteRef, SiteSet},
     source::{Source, SourceRecord},
+    watch::{PageState, Watch},
     work::{Ao3WorkId, SeriesId, WorkId},
 };
 use tokio::sync::broadcast;
 
 use crate::{
-    error::{MailError, NotifyError, RepoError, SearchError, StoreError},
+    error::{LookError, MailError, NotifyError, RepoError, SearchError, StoreError},
     search::{SearchQuery, TextField},
 };
 
@@ -719,6 +720,47 @@ impl SitesHealth {
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 pub trait SiteStatusSource: Send + Sync {
     fn site_status(&self) -> SitesHealth;
+}
+
+// -------------------------------------------------------------------- watching
+
+/// Looks at works' pages on sites that send no update notifications (see
+/// [`fanfold_domain::watch`]).
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait PageWatcher: Send + Sync {
+    /// Whether pages on `site` can be looked at.
+    fn watches(&self, site: SiteRef) -> bool;
+    /// What `source`'s page shows now. Only asked for sources on a site it [`watches`].
+    ///
+    /// [`watches`]: PageWatcher::watches
+    async fn look(&self, source: &Source) -> Result<PageState, LookError>;
+}
+
+/// One work the watcher looks after: a work in the library, the page it downloads from, and
+/// what was seen there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watched {
+    pub work: WorkId,
+    pub source: Source,
+    pub watch: Watch,
+}
+
+/// What the watcher remembers about each page it looks at.
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait WatchStore: Send + Sync {
+    /// Every work with a book in the library whose download source (the chosen one, else its
+    /// first) is on one of `sites`, with what is known about that page.
+    async fn watched(&self, sites: &[SiteRef]) -> Result<Vec<Watched>, RepoError>;
+    /// A look at `source` at `at`: it showed `seen`, or failed (`None`, which keeps what an
+    /// earlier look saw).
+    async fn record_look(
+        &self,
+        source: &Source,
+        seen: Option<PageState>,
+        at: Timestamp,
+    ) -> Result<(), RepoError>;
 }
 
 // -------------------------------------------------------------------- notifier

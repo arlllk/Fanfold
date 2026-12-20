@@ -212,6 +212,46 @@ impl Default for WorkerConfig {
     }
 }
 
+/// `[watch]`: looking for updates of works on sites that send no notification mail
+/// (Wattpad). A look is one small request to the site; a download is queued only when the
+/// work changed.
+/// The shortest time between two looks at one work.
+const MIN_WATCH_INTERVAL: Duration = Duration::from_mins(15);
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WatchConfig {
+    pub enabled: bool,
+    /// How often a work still being written is looked at.
+    pub ongoing: Dur,
+    /// How often a work the site marks complete is looked at.
+    pub complete: Dur,
+    /// How often to check which works are due.
+    pub tick: Dur,
+}
+
+impl Default for WatchConfig {
+    fn default() -> Self {
+        let schedule = fanfold_domain::watch::WatchSchedule::default();
+        Self {
+            enabled: true,
+            ongoing: Dur(schedule.ongoing),
+            complete: Dur(schedule.complete),
+            tick: Dur(Duration::from_mins(10)),
+        }
+    }
+}
+
+impl WatchConfig {
+    #[must_use]
+    pub const fn schedule(&self) -> fanfold_domain::watch::WatchSchedule {
+        fanfold_domain::watch::WatchSchedule {
+            ongoing: self.ongoing.0,
+            complete: self.complete.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebConfig {
@@ -339,6 +379,8 @@ pub struct Config {
     pub worker: WorkerConfig,
     #[serde(default)]
     pub web: WebConfig,
+    #[serde(default)]
+    pub watch: WatchConfig,
     pub mail: Option<MailConfig>,
     pub discord: Option<DiscordConfig>,
     /// Per-site settings, by site key.
@@ -495,6 +537,15 @@ impl Config {
         require(
             (1..=16).contains(&self.worker.concurrency),
             "worker.concurrency must be 1-16",
+        );
+        require(
+            self.watch.ongoing.0 >= MIN_WATCH_INTERVAL
+                && self.watch.complete.0 >= MIN_WATCH_INTERVAL,
+            "watch.ongoing and watch.complete must be at least 15m (be gentle on the sites)",
+        );
+        require(
+            !self.watch.tick.0.is_zero() && self.watch.tick.0 <= self.watch.ongoing.0,
+            "watch.tick must be greater than 0 and at most watch.ongoing",
         );
         require(
             self.web.listen != self.web.ops_listen || self.web.listen.port() == 0,
@@ -765,6 +816,48 @@ password = { env = "AO3_PASSWORD" }
         assert!(
             wattpad.lines.contains("is_adult:true"),
             "built in: {wattpad:?}"
+        );
+    }
+
+    #[test]
+    fn works_are_watched_by_default_every_six_hours_and_weekly_once_complete() {
+        let config = parse(MINIMAL).unwrap();
+        assert!(config.watch.enabled);
+        assert_eq!(
+            config.watch.schedule(),
+            fanfold_domain::watch::WatchSchedule::default()
+        );
+        let custom = parse(&format!(
+            "{MINIMAL}\n[watch]\nongoing = \"2h\"\ncomplete = \"30d\"\ntick = \"5m\"\n"
+        ))
+        .unwrap();
+        assert_eq!(custom.watch.ongoing.0, Duration::from_hours(2));
+        assert_eq!(custom.watch.complete.0, Duration::from_hours(30 * 24));
+        assert_eq!(custom.watch.tick.0, Duration::from_secs(300));
+        assert!(
+            !parse(&format!("{MINIMAL}\n[watch]\nenabled = false\n"))
+                .unwrap()
+                .watch
+                .enabled
+        );
+    }
+
+    #[test]
+    fn watching_stays_gentle() {
+        let problems = invalid(&format!(
+            "{MINIMAL}\n[watch]\nongoing = \"1m\"\ntick = \"0s\"\n"
+        ));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with("watch.ongoing and watch.complete must be at least 15m")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with("watch.tick must be greater than 0")),
+            "{problems:?}"
         );
     }
 

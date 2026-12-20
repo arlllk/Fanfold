@@ -381,6 +381,107 @@ pub async fn run_ingest(mail: MailRuntime, mut shutdown: watch::Receiver<bool>) 
     }
 }
 
+// ------------------------------------------------------------------------ watch
+
+/// Looking for updates on sites that send no notification mail, built from `[watch]`.
+pub struct WatchRuntime {
+    pub watcher: fanfold_app::watch::Watcher,
+    pub tick: Duration,
+}
+
+impl std::fmt::Debug for WatchRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WatchRuntime")
+            .field("watcher", &self.watcher)
+            .field("tick", &self.tick)
+            .finish()
+    }
+}
+
+/// Wire the update watcher, unless `[watch]` turns it off or no site it can look at is on.
+///
+/// # Errors
+/// The HTTP client cannot be built.
+pub fn build_watch(
+    config: &Config,
+    store: &Arc<PgStore>,
+    worker: &Arc<Worker>,
+) -> Result<Option<WatchRuntime>, StartupError> {
+    if !config.watch.enabled {
+        tracing::info!("[watch] is off: works on sites that send no mail are not looked at");
+        return Ok(None);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| StartupError::Io(format!("cannot build HTTP client: {e}")))?;
+    let watcher = fanfold_app::watch::Watcher::new(
+        Arc::<PgStore>::clone(store),
+        Arc::new(fanfold_adapter_wattpad::WattpadPages::new(
+            client,
+            fanfold_adapter_wattpad::WATTPAD,
+        )),
+        Arc::<PgStore>::clone(store),
+        Arc::new(SystemClock),
+        config.watch.schedule(),
+    )
+    .with_sites(config.site_set())
+    .with_status(Arc::<Worker>::clone(worker));
+    let sites = watcher.sites();
+    if sites.is_empty() {
+        tracing::info!("no site to watch for updates");
+        return Ok(None);
+    }
+    tracing::info!(
+        sites = ?sites,
+        ongoing = ?config.watch.ongoing.0,
+        complete = ?config.watch.complete.0,
+        "watching works for updates on sites that send no mail"
+    );
+    Ok(Some(WatchRuntime {
+        watcher,
+        tick: config.watch.tick.0,
+    }))
+}
+
+/// Look for updates every `tick` until `shutdown`. Failures back off.
+pub async fn run_watch(watch: WatchRuntime, mut shutdown: watch::Receiver<bool>) {
+    let mut error_backoff = Duration::from_secs(1);
+    loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        let pause = match watch.watcher.run_once().await {
+            Ok(report) => {
+                error_backoff = Duration::from_secs(1);
+                if report.looked > 0 {
+                    tracing::info!(
+                        looked = report.looked,
+                        changed = report.changed,
+                        queued = report.queued,
+                        already_queued = report.already_active,
+                        gone = report.gone,
+                        failed = report.failed,
+                        left_for_later = report.skipped,
+                        watched = report.watched,
+                        "looked for updates"
+                    );
+                }
+                watch.tick
+            }
+            Err(e) => {
+                tracing::error!(error = %e, retry_in = ?error_backoff, "looking for updates failed");
+                let pause = error_backoff;
+                error_backoff = (error_backoff * 2).min(MAX_ERROR_BACKOFF);
+                pause
+            }
+        };
+        if sleep_or_shutdown(pause, &mut shutdown).await {
+            return;
+        }
+    }
+}
+
 // -------------------------------------------------------------------------- web
 
 /// The two HTTP listeners, once bound.

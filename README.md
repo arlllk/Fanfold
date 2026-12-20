@@ -130,6 +130,7 @@ password = { file = "/run/secrets/x" } # a file (a trailing newline is ignored)
 | `[worker]` | `poll_interval` (`5s`), `concurrency` (1) | Keep concurrency at 1: AO3 rate-limits. |
 | `[web]` | `listen` (`0.0.0.0:8080`), `ops_listen` (`0.0.0.0:9090`), `page_size` (20), `moon_reader_button` (`"android"`) | The interface, and the health and metrics port. `moon_reader_button` is when book pages offer "Open in Moon+ Reader" (needs the [fanfold-moonbridge](https://github.com/arlllk/fanfold-moonbridge) Android app): `"android"`, `"always"` or `"never"`. |
 | `[mail]` | see [Adding works](#adding-works) | Optional. Queue works from AO3 emails. |
+| `[watch]` | `enabled` (`true`), `ongoing` (`6h`), `complete` (`7d`), `tick` (`10m`) | Look for updates of works on sites that send no email (Wattpad): a work still being written every `ongoing`, one marked complete every `complete` (at least `15m` each). Every `tick` Fanfold checks which works are due. See [Updates without email](#updates-without-email). |
 | `[sites.<site>]` | `enabled` (`true`), `fanficfare` (`""`) | Per site works are downloaded from (`ao3`, `wattpad`): `enabled = false` refuses its links and stops its downloads; `fanficfare` adds FanFicFare settings (ini lines, no `[section]`) to the site's section. See [Sites](#sites). |
 | `[discord]` | `webhook`, `failures_webhook`, `ui_url` | Optional. Rich messages for new books, new chapters and followed series go to `webhook`; failures (gave up, a site unhealthy, a site back) only to `failures_webhook`, if set (a muted channel works well). `ui_url` links each message to its job. |
 
@@ -185,7 +186,8 @@ backfill = "7d"                             # first start only: how far back to 
 AO3 and its author reposted it on Wattpad, open the book's page, expand **Download from another
 site…** under *Links*, and paste the story's Wattpad link
 (`https://www.wattpad.com/story/123-…`, the story's page, not a chapter's). Fanfold queues a
-download from Wattpad and from then on checks Wattpad for updates instead of AO3.
+download from Wattpad and from then on looks for updates on Wattpad instead of AO3 (see
+[Updates without email](#updates-without-email)).
 
 - The book stays where it was, under the same path, so your reader keeps it. The first
   Wattpad download replaces the AO3 book from scratch (the two sites' chapters never mix);
@@ -197,6 +199,22 @@ download from Wattpad and from then on checks Wattpad for updates instead of AO3
   switches back, again replacing the book from scratch.
 - Wattpad is fetched over plain HTTP even with fanfold-browser configured: its story API needs
   no browser and no login.
+
+### Updates without email
+
+AO3 emails you when a work you subscribe to gets a chapter; Wattpad does not. So Fanfold looks at the Wattpad page of every book that downloads from Wattpad: every
+6 hours while the story is being written, weekly once Wattpad marks it complete (`[watch]`
+changes both). A look is one small request to Wattpad's story API, which tells how many parts
+the story has, when the latest was published and whether it is complete; no download, no
+login. Only when that changed since the last look is an update queued (its job says *Update
+check*), and it notifies you like any update.
+
+- The first look at each story queues one update, since nothing says the book is current. When
+  the book already is, that update finds no new chapter and stays quiet.
+- A story Wattpad no longer has is logged as a warning and the book is left as it is; a
+  Wattpad that does not answer is asked again on the next round, and while Wattpad's downloads
+  are paused (see `[breaker]`) its stories are not looked at.
+- **Check for updates** on a book's page still queues one at once.
 
 ## Sites
 
@@ -216,6 +234,10 @@ Sites are plugins. Adding one takes no change to the rest of Fanfold:
    (`crates/adapters/fanficfare/src/sites.rs`) for settings in its ini section, the browser,
    or which of FanFicFare's lists hold which tags. FanFicFare reads most sites without one.
 4. **The configuration** (optional): `[sites.<key>]` turns it off or adds FanFicFare settings.
+5. **Updates** (optional, for a site that sends no email): an implementation of `PageWatcher`
+   (`crates/app/src/ports.rs`) that reads a work's chapter count, latest chapter date and
+   status from the site in one cheap request, like `crates/adapters/wattpad`, wired in
+   `build_watch` (`crates/server/src/runtime.rs`).
 
 ## The library and its history
 

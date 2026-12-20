@@ -617,7 +617,8 @@ impl Worker {
             .map_err(store)?;
         let by = match job.source {
             JobSource::Mail => FollowSource::Mail,
-            JobSource::Manual => FollowSource::Manual,
+            // Only works are watched; a series is never queued by a look.
+            JobSource::Manual | JobSource::Watch => FollowSource::Manual,
         };
         self.ports
             .metadata

@@ -91,7 +91,7 @@ macro_rules! string_enum {
 
 string_enum!(
     /// Where a job came from.
-    JobSource, UnknownJobSource, { Mail => "mail", Manual => "manual" }
+    JobSource, UnknownJobSource, { Mail => "mail", Manual => "manual", Watch => "watch" }
 );
 
 string_enum!(

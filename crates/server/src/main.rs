@@ -17,7 +17,8 @@ use fanfold_server::{
     config::Config,
     infra::SystemClock,
     runtime::{
-        StartupError, build_mail, build_worker, connect_store, run_ingest, run_workers, start_web,
+        StartupError, build_mail, build_watch, build_worker, connect_store, run_ingest, run_watch,
+        run_workers, start_web,
     },
     secrets::SystemSecrets,
 };
@@ -133,6 +134,8 @@ async fn run() -> Result<(), StartupError> {
             )
             .await?;
             let ingest = mail.map(|mail| tokio::spawn(run_ingest(mail, stopped.clone())));
+            let watching = build_watch(&config, &store, &worker)?
+                .map(|watch| tokio::spawn(run_watch(watch, stopped.clone())));
             let workers = tokio::spawn(run_workers(
                 Arc::clone(&worker),
                 config.worker.poll_interval.0,
@@ -149,6 +152,9 @@ async fn run() -> Result<(), StartupError> {
                 let _ = workers.await;
                 if let Some(ingest) = ingest {
                     let _ = ingest.await;
+                }
+                if let Some(watching) = watching {
+                    let _ = watching.await;
                 }
             })
             .await;
