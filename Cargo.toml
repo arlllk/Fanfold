@@ -12,6 +12,7 @@ members = [
     "crates/adapters/postgres",
     "crates/adapters/epub",
     "crates/adapters/search",
+    "crates/adapters/wattpad",
     "crates/server",
     # cargo-fuzz targets; built with `just fuzz` (needs nightly).
     "fuzz",
@@ -41,6 +42,7 @@ fanfold-adapter-discord = { path = "crates/adapters/discord" }
 fanfold-adapter-postgres = { path = "crates/adapters/postgres" }
 fanfold-adapter-epub = { path = "crates/adapters/epub" }
 fanfold-adapter-search = { path = "crates/adapters/search" }
+fanfold-adapter-wattpad = { path = "crates/adapters/wattpad" }
 fanfold-adapter-web = { path = "crates/adapters/web" }
 fanfold-server = { path = "crates/server" }
 

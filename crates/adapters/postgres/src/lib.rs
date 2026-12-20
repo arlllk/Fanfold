@@ -11,6 +11,7 @@ use std::{collections::HashMap, time::Duration};
 pub mod events;
 mod links;
 mod metadata;
+mod watch;
 
 use async_trait::async_trait;
 use fanfold_app::{

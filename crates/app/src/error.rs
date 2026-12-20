@@ -38,6 +38,17 @@ pub struct SearchError(pub String);
 #[error("notification failed: {0}")]
 pub struct NotifyError(pub String);
 
+/// Why a look at a work's page told nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum LookError {
+    /// The site says the page is not there (taken down, or made private).
+    #[error("the site no longer has it")]
+    Gone,
+    /// The site did not answer usefully: down, slow, rate limiting, or changed.
+    #[error("{0}")]
+    Unavailable(String),
+}
+
 /// What a use case can fail with. A [`AppError::Invariant`] means a bug: the
 /// code asked a job for a transition its state does not allow.
 #[derive(Debug, Error)]

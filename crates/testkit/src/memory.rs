@@ -12,14 +12,14 @@ use std::{
 
 use async_trait::async_trait;
 use fanfold_app::{
-    error::{MailError, NotifyError, RepoError, StoreError},
+    error::{LookError, MailError, NotifyError, RepoError, StoreError},
     ports::{
         BookCatalog, BookExtras, BookFinisher, BookRecord, Checkpoint, Clock, CursorStore,
         DownloadError, DownloadRequest, DownloadedBook, Downloader, EnqueueOutcome, Event,
         EventSource, FinishError, Jitter, JobCounts, JobFilter, JobRepository, LibraryCatalog,
         LibraryEntry, LibraryRevision, LibraryStore, LogEntry, MailBatch, MailSource,
-        MetadataStore, Notifier, NotifyEvent, Readiness, Recorded, SeriesShelf, SeriesWork,
-        WorkLinks,
+        MetadataStore, Notifier, NotifyEvent, PageWatcher, Readiness, Recorded, SeriesShelf,
+        SeriesWork, WatchStore, Watched, WorkLinks,
     },
 };
 use fanfold_domain::{
@@ -33,6 +33,7 @@ use fanfold_domain::{
     site::SiteRef,
     source::{Source, SourceRecord},
     timestamp,
+    watch::{PageState, Watch},
     work::{Ao3WorkId, FIRST_ALLOCATED, SeriesId, WorkId},
 };
 use tokio::sync::broadcast;
@@ -95,6 +96,8 @@ struct JobsState {
     /// Every source, with its work, in the order they were linked.
     links: Vec<(Source, WorkId)>,
     preferred: HashMap<WorkId, SourceRecord>,
+    /// What the update watcher knows about each page it looked at.
+    looks: HashMap<Source, Watch>,
     /// The last id allocated to a work not numbered after AO3 (0: none yet).
     last_allocated: u64,
     works: HashMap<WorkId, MemWork>,
@@ -651,6 +654,54 @@ fn series_name(state: &JobsState, id: SeriesId) -> Option<String> {
 
 fn as_i64(n: impl TryInto<i64>) -> i64 {
     n.try_into().unwrap_or(i64::MAX)
+}
+
+#[async_trait]
+impl WatchStore for InMemoryJobs {
+    async fn watched(&self, sites: &[SiteRef]) -> Result<Vec<Watched>, RepoError> {
+        let state = self.state()?;
+        let mut watched: Vec<Watched> = state
+            .books
+            .keys()
+            .filter_map(|work| {
+                let source = state.preferred.get(work).map_or_else(
+                    || {
+                        state
+                            .links
+                            .iter()
+                            .find(|(_, w)| w == work)
+                            .map(|(s, _)| s.clone())
+                    },
+                    |chosen| Some(chosen.source.clone()),
+                )?;
+                sites.contains(&source.site()).then(|| Watched {
+                    work: *work,
+                    watch: state.looks.get(&source).copied().unwrap_or_default(),
+                    source,
+                })
+            })
+            .collect();
+        watched.sort_by_key(|w| w.work);
+        Ok(watched)
+    }
+
+    async fn record_look(
+        &self,
+        source: &Source,
+        seen: Option<PageState>,
+        at: Timestamp,
+    ) -> Result<(), RepoError> {
+        let mut state = self.state()?;
+        if state.work_for(source).is_none() {
+            return Err(RepoError::Conflict(format!("{source} is no work's page")));
+        }
+        let watch = state.looks.entry(source.clone()).or_default();
+        watch.looked_at = Some(at);
+        if seen.is_some() {
+            watch.seen = seen;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -1287,6 +1338,76 @@ impl BookFinisher for RecordingFinisher {
 }
 
 // -------------------------------------------------------------------- notifier
+
+/// A page watcher for the sites it is given, answering each look from a script per page.
+///
+/// Answers are given in order, and the last one again until another is added. A page
+/// without a script is [`LookError::Gone`].
+#[derive(Debug)]
+pub struct ScriptedPages {
+    sites: Vec<SiteRef>,
+    script: Mutex<HashMap<Source, Script>>,
+    looked: Mutex<Vec<Source>>,
+}
+
+#[derive(Debug, Default)]
+struct Script {
+    answers: VecDeque<Result<PageState, LookError>>,
+    /// Whether the front answer was given already (so a new answer replaces it).
+    given: bool,
+}
+
+impl ScriptedPages {
+    #[must_use]
+    pub fn new(sites: &[SiteRef]) -> Self {
+        Self {
+            sites: sites.to_vec(),
+            script: Mutex::new(HashMap::new()),
+            looked: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A later look at `source` answers `answer`.
+    pub fn answer(&self, source: &Source, answer: Result<PageState, LookError>) {
+        let mut script = lock(&self.script);
+        let script = script.entry(source.clone()).or_default();
+        if script.given {
+            script.answers.pop_front();
+            script.given = false;
+        }
+        script.answers.push_back(answer);
+    }
+
+    /// Every page looked at, in order.
+    #[must_use]
+    pub fn looked(&self) -> Vec<Source> {
+        lock(&self.looked).clone()
+    }
+}
+
+#[async_trait]
+impl PageWatcher for ScriptedPages {
+    fn watches(&self, site: SiteRef) -> bool {
+        self.sites.contains(&site)
+    }
+
+    async fn look(&self, source: &Source) -> Result<PageState, LookError> {
+        lock(&self.looked).push(source.clone());
+        let mut script = lock(&self.script);
+        let Some(script) = script.get_mut(source) else {
+            return Err(LookError::Gone);
+        };
+        if script.given && script.answers.len() > 1 {
+            script.answers.pop_front();
+        }
+        script.given = true;
+        script
+            .answers
+            .front()
+            .cloned()
+            .unwrap_or(Err(LookError::Gone))
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct RecordingNotifier {

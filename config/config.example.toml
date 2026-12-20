@@ -65,6 +65,14 @@ page_size = 20                # jobs per page in History
 # "android" (Android browsers only), "always" or "never".
 moon_reader_button = "android"
 
+# Looking for updates of works on sites that send no email (Wattpad). On by default: one small
+# request per story; a download is queued only when the story changed.
+[watch]
+enabled = true
+ongoing = "6h"              # stories still being written
+complete = "7d"             # stories marked complete
+tick = "10m"                # how often to check which stories are due
+
 # Optional. Without it, works are queued by hand (the UI form, `fanfold enqueue`).
 [mail]
 # Origin the JMAP session is fetched from. The server then tells the client where its API

@@ -14,6 +14,7 @@ pub mod retry;
 pub mod site;
 pub mod source;
 pub mod timestamp;
+pub mod watch;
 pub mod work;
 
 pub use timestamp::Timestamp;

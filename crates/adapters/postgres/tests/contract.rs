@@ -128,6 +128,15 @@ async fn claims_pass_over_paused_sites() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL (TEST_DATABASE_URL)"]
+async fn watch_store_contract() {
+    fanfold_testkit::contracts::watch_store(|| async {
+        Arc::new(fresh_store().await) as Arc<dyn fanfold_testkit::contracts::WatchFixture>
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (TEST_DATABASE_URL)"]
 async fn work_links_contract() {
     fanfold_testkit::contracts::work_links(|| async {
         Arc::new(fresh_store().await) as Arc<dyn fanfold_app::ports::WorkLinks>

@@ -11,7 +11,7 @@ use fanfold_app::{
     ports::{
         BookCatalog, BookRecord, CursorStore, EnqueueOutcome, Event, EventSource, JobCounts,
         JobFilter, JobRepository, LibraryCatalog, LibraryRevision, LogEntry, LogLevel,
-        MetadataStore, SeriesShelf, SeriesWork, WorkLinks,
+        MetadataStore, SeriesShelf, SeriesWork, WatchStore, Watched, WorkLinks,
     },
 };
 use fanfold_domain::{
@@ -25,6 +25,7 @@ use fanfold_domain::{
     retry::RetryPolicy,
     site::SiteRef,
     source::{Source, SourceRecord},
+    watch::{PageState, Watch},
     work::{Ao3WorkId, FIRST_ALLOCATED, SeriesId, WorkId},
 };
 
@@ -1681,10 +1682,165 @@ where
     );
 }
 
+/// What the update watcher reads and writes: the books, the links, and its looks.
+pub trait WatchFixture: WatchStore + WorkLinks + BookCatalog {}
+impl<T: WatchStore + WorkLinks + BookCatalog> WatchFixture for T {}
+
+/// Run the [`WatchStore`] contract against fresh instances from `make`.
+///
+/// Works with a book are watched on the site they download from (the chosen source, else
+/// the first link), and a failed look keeps what an earlier one saw.
+pub async fn watch_store<F, Fut>(make: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<dyn WatchFixture>>,
+{
+    works_are_watched_where_they_download_from(make().await).await;
+    a_failed_look_keeps_what_was_seen(make().await).await;
+}
+
+/// Five works; returns the one first added from Wattpad.
+async fn watched_library(store: &dyn WatchFixture) -> WorkId {
+    // 1: on AO3 only. 2: first on Wattpad. 3: first on AO3, chosen to download from Wattpad.
+    // 4: on Wattpad, but no book yet. 5: first on AO3, a Wattpad copy linked but not chosen.
+    known(store, 1).await;
+    let on_wattpad = store.work_for_or_create(&story(2), t(0)).await.unwrap();
+    known(store, 3).await;
+    store.link(work(3), &story(3), t(1)).await.unwrap();
+    store
+        .set_preferred(
+            work(3),
+            &SourceRecord {
+                source: story(3),
+                changed_at: t(1),
+            },
+        )
+        .await
+        .unwrap();
+    store.work_for_or_create(&story(4), t(0)).await.unwrap();
+    known(store, 5).await;
+    store.link(work(5), &story(5), t(1)).await.unwrap();
+    for n in [work(1), on_wattpad, work(3), work(5)] {
+        store
+            .upsert(&BookRecord {
+                work: n,
+                file_name: format!("single/somebody/book {n}.epub"),
+                title: format!("book {n}"),
+                updated_at: t(5),
+            })
+            .await
+            .unwrap();
+    }
+
+    on_wattpad
+}
+
+async fn sorted_watched(store: &dyn WatchFixture, sites: &[SiteRef]) -> Vec<Watched> {
+    let mut all = store.watched(sites).await.unwrap();
+    all.sort_by_key(|w| w.work);
+    all
+}
+
+async fn works_are_watched_where_they_download_from(store: Arc<dyn WatchFixture>) {
+    let on_wattpad = watched_library(&*store).await;
+    let unseen = |work, source| Watched {
+        work,
+        source,
+        watch: Watch::default(),
+    };
+    assert_eq!(
+        sorted_watched(&*store, &[SiteRef::WATTPAD]).await,
+        vec![unseen(work(3), story(3)), unseen(on_wattpad, story(2))],
+        "only works with a book that download from Wattpad"
+    );
+    assert_eq!(
+        sorted_watched(&*store, &[SiteRef::AO3]).await,
+        vec![
+            unseen(work(1), Source::from_ao3(ao3(1))),
+            unseen(work(5), Source::from_ao3(ao3(5))),
+        ]
+    );
+    assert_eq!(sorted_watched(&*store, &[]).await, Vec::new());
+}
+
+async fn a_failed_look_keeps_what_was_seen(store: Arc<dyn WatchFixture>) {
+    watched_library(&*store).await;
+    let after = |source: Source| {
+        let store = Arc::clone(&store);
+        async move {
+            sorted_watched(&*store, &[SiteRef::WATTPAD])
+                .await
+                .into_iter()
+                .find(|w| w.source == source)
+                .unwrap()
+                .watch
+        }
+    };
+    let seen = PageState {
+        chapters: 7,
+        last_published: Some(t(50)),
+        complete: false,
+    };
+    store
+        .record_look(&story(2), Some(seen), t(60))
+        .await
+        .unwrap();
+    assert_eq!(
+        after(story(2)).await,
+        Watch {
+            seen: Some(seen),
+            looked_at: Some(t(60)),
+        }
+    );
+    store.record_look(&story(2), None, t(70)).await.unwrap();
+    assert_eq!(
+        after(story(2)).await,
+        Watch {
+            seen: Some(seen),
+            looked_at: Some(t(70)),
+        },
+        "a failed look keeps what was seen"
+    );
+    let later = PageState {
+        chapters: 8,
+        last_published: None,
+        complete: true,
+    };
+    store
+        .record_look(&story(2), Some(later), t(80))
+        .await
+        .unwrap();
+    assert_eq!(
+        after(story(2)).await,
+        Watch {
+            seen: Some(later),
+            looked_at: Some(t(80)),
+        }
+    );
+    store.record_look(&story(3), None, t(90)).await.unwrap();
+    assert_eq!(
+        after(story(3)).await,
+        Watch {
+            seen: None,
+            looked_at: Some(t(90)),
+        },
+        "a work never seen keeps being never seen"
+    );
+    assert!(
+        store.record_look(&story(99), None, t(90)).await.is_err(),
+        "only a work's page is looked at"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::memory::InMemoryJobs;
+
+    #[tokio::test]
+    async fn in_memory_watch_store_honours_the_contract() {
+        watch_store(|| async { Arc::new(InMemoryJobs::new()) as Arc<dyn WatchFixture> }).await;
+    }
 
     #[tokio::test]
     async fn in_memory_job_repository_honours_the_contract() {

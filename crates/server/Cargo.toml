@@ -26,6 +26,7 @@ fanfold-adapter-fs = { workspace = true }
 fanfold-adapter-jmap = { workspace = true }
 fanfold-adapter-postgres = { workspace = true }
 fanfold-adapter-search = { workspace = true }
+fanfold-adapter-wattpad = { workspace = true }
 fanfold-adapter-web = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true, features = ["http1", "tokio"] }

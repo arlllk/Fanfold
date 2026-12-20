@@ -710,6 +710,7 @@ const fn source_label(source: JobSource) -> &'static str {
     match source {
         JobSource::Mail => "AO3 email",
         JobSource::Manual => "Added by hand",
+        JobSource::Watch => "Update check",
     }
 }
 
