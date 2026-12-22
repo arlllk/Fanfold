@@ -20,7 +20,7 @@ FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678
 
 # Python 3.14, not 3.15 (see browser/pyproject.toml). CI's launch test (browser-image.yml)
 # decides whether a new Python works: it runs `--self-test` in this image.
-FROM python:3.14-slim-trixie@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
+FROM python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
 
 # What Firefox links and nothing more (no recommends).
 RUN apt-get update \
