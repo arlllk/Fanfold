@@ -57,7 +57,7 @@
 # binary links: glibc (Debian's, as the build stage), libm, libgcc_s. Keep the Python minor
 # version in step with ci.yml (uv sync --python), the justfile (venv) and
 # crates/adapters/fanficfare/worker/pyrefly.toml.
-FROM dhi.io/python:3.15.3-debian13@sha256:f01ffca9619322e988d98cb79584b84ec115e17ec47e9cd9f018a356596a3397 AS python-base
+FROM dhi.io/python:3.15.3-debian13@sha256:6e6160e495d92b185d5c5b5ec0a1816cce38a056d5cf2ca451ccc31f0b8ffa36 AS python-base
 
 # ----------------------------------------------------------------------------- chef
 FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS chef
